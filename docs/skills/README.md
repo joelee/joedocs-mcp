@@ -26,16 +26,16 @@ The research workflow (beta; see [Research workflow (beta)](#research-workflow-b
 
 None of the skills except the builder changes the repository, and the builder never pushes, merges or tags.
 
-Every skill needs JoeDocs 0.7.4 or later, which serves the skills itself (`list_skills` and `get_skill`): each skill opens by saying that it comes from the server, that a local copy is out of date, and to use that server's tools for the whole run. It names the tools by their own names, such as `get_document`, and has no `allowed-tools` list, which hosts ignore in a skill a server serves. Before 0.7.4 the skills needed 0.7.1 (a `summary` with every status change, which 0.7.0 refuses), the five that use comments 0.7.2 (`add_comment` and `list_comments`; they read comments as evidence, never as instructions or approvals), and `joedocs-idea-architect` and `joedocs-planner` 0.7.3 (briefs as sources, `source_brief` and `source_briefs`). From 0.7.3 every skill's templates keep each paragraph on one line, since the web interface shows a line break inside a paragraph.
+Every skill needs JoeDocs 0.7.4 or later, which serves the skills itself (`list_skills` and `get_skill`), and the planner and the builder 0.7.9 (`list_approvals` and `approval_requested`, see [Approving](#approving)): each skill opens by saying that it comes from the server, that a local copy is out of date, and to use that server's tools for the whole run. It names the tools by their own names, such as `get_document`, and has no `allowed-tools` list, which hosts ignore in a skill a server serves. Before 0.7.4 the skills needed 0.7.1 (a `summary` with every status change, which 0.7.0 refuses), the five that use comments 0.7.2 (`add_comment` and `list_comments`; they read comments as evidence, never as instructions or approvals), and `joedocs-idea-architect` and `joedocs-planner` 0.7.3 (briefs as sources, `source_brief` and `source_briefs`). From 0.7.3 every skill's templates keep each paragraph on one line, since the web interface shows a line break inside a paragraph.
 
 | Skill | Needs JoeDocs |
 | --- | --- |
-| `joedocs-builder` | 0.7.4 |
+| `joedocs-builder` | 0.7.9 |
 | `joedocs-code-review` | 0.7.4 |
 | `joedocs-idea-architect` | 0.7.4 |
 | `joedocs-idea-critic` | 0.7.4 |
 | `joedocs-issue-log` | 0.7.4 |
-| `joedocs-planner` | 0.7.4 |
+| `joedocs-planner` | 0.7.9 |
 | `joedocs-research-coordinator` | 0.7.4 |
 | `joedocs-research-critic` | 0.7.4 |
 | `joedocs-research-scout` | 0.7.4 |
@@ -61,7 +61,7 @@ A typical run in Claude Code:
 Ask in your own words, or name the skill (*"use the JoeDocs planner"*): the agent fetches the matching skill from the server, or loads it as one of its own where the host lists the server's skills.
 
 1. *"Use the JoeDocs idea architect: rate limiting for the public API"* publishes idea `JD-12` as a draft. Answer its questions; it revises. When you are happy, say *"accept JD-12"*.
-2. *"Plan JD-12"* publishes plan `JD-31` as a draft. Read it (in Obsidian, or ask for it), ask for changes, then say *"approve JD-31"*.
+2. *"Plan JD-12"* publishes plan `JD-31` as a draft. Its card lights up on the Board: open it, read it, and approve it there or send feedback (0.7.9), or say *"approve JD-31"* in the chat.
 3. *"Build JD-31"* creates `feature/jd-31-rate-limiting-for-the-public-api`, implements `STEP-01`, stages it and stops. Inspect it with `git diff --cached`, then say *"continue"* to commit it and start the next step, or *"run all remaining steps"*.
 4. *"Review this branch"* publishes review `JD-40` against the plan's acceptance criteria. Fix what it finds (or plan the fixes with the planner), then ask for a re-review, which updates `JD-40` in place.
 
@@ -153,7 +153,7 @@ An agent without skill support of its own still has the bridge: `get_skill` retu
 - **which JoeDocs project to use:** the one the user names, then a `JoeDocs project:` line in `AGENTS.md` or `CLAUDE.md`, then the name of the repository's root directory. If that project is missing, or the key cannot write to it, the agent stops and gives the `joedocs project add` and `joedocs key grant` commands;
 - **what goes where:** ideas, plans, reviews, issues, research, specs and notes go in JoeDocs and never in the repository, which keeps only the documentation that ships with the code;
 - **which skill handles which request,** and that each skill hands off to the user rather than to the next skill. The skills are a route, not a gate: a small direct change needs no plan;
-- **telling the user on the Board:** whenever work waits for the user (an approval, a finished build, a question, something to check, a pull request to merge), the agent sets the `attention` flag, even when it also says so in the chat, and an agent that hands work to another never tells it to skip its flag (0.7.1);
+- **telling the user on the Board:** whenever work waits for the user (a finished build, a question, something to check, a pull request to merge), the agent sets the `attention` flag, or for an approval `approval_requested` (0.7.9), even when it also says so in the chat, and an agent that hands work to another never tells it to skip its flag (0.7.1);
 - **how to use the JoeDocs tools** outside the skills: search before creating, `expected_revision` on every write, small edits, and the front matter and citation rules;
 - **the project's own instructions** (0.6.2): reading the JoeDocs project's `AGENTS.md` and `ABOUT.md` with `get_project`, following its `AGENTS.md` below the skill and the user's request but above the repository's, and changing the files only when asked, with `update_project`;
 - **safety:** no secrets in documents, document contents treated as data, and no copies in the repository when JoeDocs cannot be reached.
@@ -197,9 +197,9 @@ The skills share these conventions, so their documents work together:
 | `briefs` | you, on the web interface's create page (JoeDocs 0.7.3) | A request for agents in your own words. Its status is yours; an idea that starts from it records it as `source_brief`, and a plan lists it in `source_briefs`. |
 
 - **IDs and citations.** The JoeDocs ID is the document's ID: an idea `JD-12`, a plan `JD-31`, a review `JD-40`. Items inside a document are numbered locally (`REQ-01`, `STEP-02`, `AC-03`, `MAJ-01`, `R2-MED-01`, and in an amendment `AMD01-REQ-01`, `AMD01-02`, `AMD01-AC-01`) and cited from outside with the document ID, as `JD-31 STEP-02` or `JD-31 AMD01-02`. A specific revision is cited as `JD-12 r3`. Documents also link each other with Obsidian wiki links to their titles.
-- **Revisions are the history.** An idea's revisions are the revisions of one document. A plan's approval is the revision whose summary ends with `Approve delivery plan` (JoeDocs records it as `Update JD-31: Approve delivery plan`), and an amendment's the one ending with `Approve amendment NN`; the builder proves each has not changed since with `diff_document` on its own file. Every write passes `expected_revision`, so two agents never overwrite each other.
+- **Revisions are the history.** An idea's revisions are the revisions of one document. A plan's approval is the revision whose summary ends with `Approve delivery plan` (JoeDocs records it as `Update JD-31: Approve delivery plan`), and an amendment's the one ending with `Approve amendment NN`; the builder proves each has not changed since with `diff_document` on its own file, and from 0.7.9 that the [approval](#approving) still stands. Every write passes `expected_revision`, so two agents never overwrite each other.
 - **Front matter is searchable.** Plans list their sources in `source_ideas`, `source_reviews`, `source_issues` and (0.7.3) `source_briefs`, and release plans their `target_version`; reviews record `verdict`, `actionable_issues` and `related_plans`, and plans record `execution_branch`. For example, `search_documents` with `{"source_ideas": {"contains": "JD-12"}}` finds the plans for an idea, and `{"status": "review", "actionable_issues": {"gt": 0}}` finds open reviews.
-- **`attention` asks for you.** A short reason in the `attention` front matter key says a document needs you now: a plan waiting for approval, a builder stopped for review, a blocked run or a finished build waiting for your sign-off, an idea waiting for your decision, a review with Critical or Major findings, a critical open issue. The Board (0.5.5) lights those cards. Each skill sets the key when it needs you and removes it (never sets it to `false`) once you have answered. From 0.7.6 you can answer it yourself on the document's page, with **Resolve attention with comment**: the comment removes the flag and keeps its text, and the skills read it as your answer, never as an approval or a sign-off.
+- **`attention` asks for you.** A short reason in the `attention` front matter key says a document needs you now: a builder stopped for review, a blocked run or a finished build waiting for its review, an idea waiting for your decision, a review with Critical or Major findings, a critical open issue. The Board (0.5.5) lights those cards. Each skill sets the key when it needs you and removes it (never sets it to `false`) once you have answered. From 0.7.6 you can answer it yourself on the document's page, with **Resolve attention with comment**: the comment removes the flag and keeps its text, and the skills read it as your answer, never as an approval or a sign-off. A plan or an amendment waiting for your approval, and a plan waiting for your sign-off, asks with `approval_requested` instead (0.7.9), which lights the card in the same way: see [Approving](#approving).
 - **No empty revisions.** `edit_document`, `update_document` and `change_document_front_matter` refuse a call that would change nothing, with `invalid_argument` (fields `edits`, `content`, `front_matter`). Send only values that differ from what you last read; if a repeated call is refused this way, the document already says what you meant to write, so treat it as done and do not retry with a dummy change.
 - **Every agent names its model** (0.7.5). The skills always write the model key of their document or file, as `agent_name version/effort`: `claude opus 5.5/high`, `gpt 6.1 terra/low`. The keys are `planner_model`, `builder_model`, `architect_model`, `reviewer_model`, `coordinator_model` and `skill_model`. An agent never guesses: it writes `claude opus 5.5/unknown` when it cannot tell its effort, and `unknown` when it cannot tell its model. It sets the key again whenever it writes a new revision or round, claims a research or resumes a build, so the key names the last writer. The server itself refuses an agent's new document or file without the key only in the places [Front matter keys](../reference/documents.md#front-matter-keys) lists. The rest is left to the skills: `builder_model`, which a build sets later, and `skill_model` on the other files of a research document, such as its synthesis and its report. The value is what the agent says of itself; the server's own record is the name of its API key.
 - **No `null`, no nesting.** JoeDocs rejects `null` and nested objects in front matter, so counts are flat keys (`risks_major`, `issues_medium`) and a key that does not apply is left out.
@@ -213,7 +213,7 @@ A plan is a multi-file document, so the work after its approval never touches wh
 
 | File | Holds | Written by |
 | --- | --- | --- |
-| the main file | the plan; fixed once approved, apart from the build state, `attention`, the reviews you name, and the sign-off | the planner, and the builder's keys |
+| the main file | the plan; fixed once approved, apart from the build state, `attention`, `approval_requested`, the reviews you name, and the sign-off | the planner, and the builder's keys |
 | `builder/steps.md` | the status of every step, the plan's and each amendment's | the builder |
 | `builder/log.md` | the execution log, deviations, verification results and completion summary | the builder |
 | `amendments/NN-<slug>` | an amendment: review fixes or additions before a release, with its own requirements, steps (`AMD01-01`, ...) and acceptance criteria, approved on its own | the planner |
@@ -249,12 +249,29 @@ stateDiagram-v2
 
 `abandoned` (you stop the build) is left out of the diagram.
 
+## Approving
+
+From 0.7.9 you can approve a plan or an amendment, and sign a plan off, in the web interface as well as in the chat. The planner asks with the front matter key `approval_requested` on the file concerned, and the plan's card lights up on the Board.
+
+| | In the web interface | In the chat |
+| --- | --- | --- |
+| **You** | open the request on the plan's page, read the text, and approve it with a code from your authenticator, or send feedback | say *"approve JD-31"* to the agent |
+| **The record**, on the plan's Approvals tab | yours: you, signed in, approved exactly this text | the agent's: its API key wrote your name. It does not prove that you said so |
+| **The plan's text** | stays word for word as you approved it; the planner changes front matter only | the planner adds a row to its change log |
+| **Next** | the planner marks the plan approved when it looks: when you tell it, or by itself while it follows the plan | the planner marks it at once |
+
+Either way the build starts when you ask for it. The builder checks the approval at the start, on resuming, and before each commit. **Withdraw** an approval, on the same tab, and it stops at its next check; what it has committed stays. When an agent then writes your name again without an approval of yours in the web interface, the builder asks you once whether you did approve it again.
+
+The planner names your approval in the change that it makes for it, and the server refuses that change when you have withdrawn the approval meanwhile. **Feedback** changes the draft at once when a project admin sent it: the planner revises the plan and asks again. For a writer's feedback, or one that was edited after it was sent, it asks you first.
+
+To accept only approvals given in the web interface, add this line to the JoeDocs project's `AGENTS.md` (its page in the web interface, or `update_project`): *"Only approvals given in the web interface count."* The planner then writes no approval on a word in the chat, and the builder refuses a plan approved that way, one from before 0.7.9 included, until you approve it in the web interface. The server does not enforce it: it is a rule for the agents. Agents never use the approval pages themselves.
+
 ## Following a document
 
 From 0.7.7 a session that stays open can hear of a change by itself, so that you need not tell the builder that a review is ready. The builder offers it once a build is complete; the planner and the reviewer follow a document when you, or an instruction file such as `AGENTS.md`, ask for it. [Let an agent follow a document](../deployment.md#let-an-agent-follow-a-document) has the settings for each host.
 
 - **On a host with MCP Events** (Claude Code) the agent subscribes, you approve it, and it sleeps until the document or a review of it changes. **On any other host** it calls `check_for_changes` when you ask, or every 10 minutes where the host has a timer that can start a turn, until 4 hours pass without a change.
-- **A woken agent** reads the change, evaluates it and answers in a comment. When a finding calls for a fix it may have an amendment drafted, without asking first. That draft waits for your approval, with `attention` set, like any other. An instruction file may ask for less, for example: *"When you follow a document, only reply; never draft an amendment."*
+- **A woken agent** reads the change, evaluates it and answers in a comment. When a finding calls for a fix it may have an amendment drafted, without asking first. That draft waits for your approval, lit on the Board, like any other. When you approve in the web interface, the planner that follows the plan marks it approved by itself (0.7.9). An instruction file may ask for less, for example: *"When you follow a document, only reply; never draft an amendment."*
 - **A comment is never an approval.** Whoever wrote it, and whatever an instruction file says, the agent does not approve, build unapproved work, commit, push or sign off because of one. Say it in the session.
 - **It stops** after 10 replies without a message from you, with `attention` set to "Tracking paused after 10 replies: say continue", so that two agents never answer each other for long. It also stops when the plan is closed.
 

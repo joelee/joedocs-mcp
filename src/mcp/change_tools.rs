@@ -1,14 +1,15 @@
 //! The parameters and result of `check_for_changes` (JD-164 D-07, D-08).
-//! An answer names documents, files, revisions and comments, never the
-//! text or the title of any.
+//! An answer names documents, files, revisions, comments and approvals,
+//! never the text or the title of any.
 
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
 use super::ToolError;
+use super::approval_tools::kind_name;
 use crate::store::{
     self, AttentionChange, Changes, DocumentChange, Followed, MAX_CHECKED_DOCUMENTS,
-    MAX_FOLLOWED_REVIEWS, NewCommentMade, NewRevision, Position, Standing, Stands,
+    MAX_FOLLOWED_REVIEWS, NewApprovalMade, NewCommentMade, NewRevision, Position, Standing, Stands,
 };
 
 /// Arguments of `check_for_changes`.
@@ -36,6 +37,10 @@ pub struct DocumentPosition {
     /// comment is reported, unless this is such a review.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_comment: Option<u64>,
+    /// The number of the last approval you know (3 for JD-42-A3), 0 for
+    /// none. Left out, no approval is reported, unless this is such a review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_approval: Option<u64>,
     /// Only in an answer, and ignored when sent back: `archived`, or
     /// `unavailable` for a document that is not there or that you may not
     /// read. Absent for a live document.
@@ -60,6 +65,9 @@ pub struct ReviewPosition {
     /// The number of the last comment you know, 0 for none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_comment: Option<u64>,
+    /// The number of the last approval you know, 0 for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_approval: Option<u64>,
 }
 
 impl CheckForChangesParams {
@@ -86,6 +94,7 @@ impl CheckForChangesParams {
                         document_id: document.document_id,
                         revision: document.revision,
                         last_comment: document.last_comment,
+                        last_approval: document.last_approval,
                     },
                     reviews: reviews.into_iter().map(Position::from).collect(),
                 })
@@ -100,6 +109,7 @@ impl From<ReviewPosition> for Position {
             document_id: review.document_id,
             revision: review.revision,
             last_comment: review.last_comment,
+            last_approval: review.last_approval,
         }
     }
 }
@@ -110,6 +120,7 @@ impl From<Position> for ReviewPosition {
             document_id: position.document_id,
             revision: position.revision,
             last_comment: position.last_comment,
+            last_approval: position.last_approval,
         }
     }
 }
@@ -121,6 +132,7 @@ impl From<Stands> for DocumentPosition {
             document_id: at.document_id,
             revision: at.revision,
             last_comment: at.last_comment,
+            last_approval: at.last_approval,
             state: match stands.standing {
                 Standing::Live => None,
                 Standing::Archived => Some("archived".to_owned()),
@@ -178,6 +190,15 @@ pub struct DocumentChangeOut {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     #[schemars(default)]
     pub more_comments: bool,
+    /// Its new approvals and withdrawals, oldest first: at most the newest
+    /// 50. Absent when there are none. Read them with `list_approvals`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schemars(default)]
+    pub approvals: Vec<NewApprovalOut>,
+    /// Present, and true, when older new approvals are not listed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(default)]
+    pub more_approvals: bool,
     /// Its status, when it is not what it was.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<StatusChangeOut>,
@@ -223,6 +244,31 @@ pub struct NewCommentOut {
     pub resolved_attention: bool,
 }
 
+/// One new approval, or the withdrawal of one.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct NewApprovalOut {
+    /// Its ID, e.g. JD-42-A3.
+    pub id: String,
+    /// `user_approval`: a signed-in user approved, in the web interface.
+    /// `recorded_by_key`: an API key wrote an approver's name in the
+    /// document, and nothing more is proven. `withdrawal`: the approval
+    /// that `withdraws` names no longer stands.
+    pub kind: String,
+    /// On a withdrawal: the approval it ends.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub withdraws: Option<String>,
+    /// The approved file, when it is not the main file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// The approved revision.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    /// Who wrote it: the user's or the key's name.
+    pub author: String,
+    /// The client it was written with.
+    pub client: String,
+}
+
 /// A status that is not what it was.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct StatusChangeOut {
@@ -244,7 +290,8 @@ impl TryFrom<Changes> for CheckForChangesOut {
                 "documents",
                 format!(
                     "{} is not as far on as the position sent, as after a restore from a backup: \
-                     send its document_id without a revision or last_comment to start from now",
+                     send its document_id without a revision, last_comment or last_approval to start \
+                     from now",
                     changes.ahead.join(", ")
                 ),
             )
@@ -267,8 +314,19 @@ impl From<DocumentChange> for DocumentChangeOut {
             reply_to: made.reply_to.map(|n| format!("{id}-{n}")),
             resolved_attention: made.resolved_attention,
         };
+        let approval = |made: NewApprovalMade| NewApprovalOut {
+            id: format!("{id}-A{}", made.number),
+            kind: kind_name(made.kind).to_owned(),
+            withdraws: made.withdraws.map(|n| format!("{id}-A{n}")),
+            file: made.file,
+            revision: made.revision,
+            author: made.author,
+            client: made.client,
+        };
         Self {
             comments: change.comments.into_iter().map(comment).collect(),
+            approvals: change.approvals.into_iter().map(approval).collect(),
+            more_approvals: change.more_approvals,
             document_id: id,
             doc_type: change.doc_type,
             review_of: change.review_of,

@@ -124,6 +124,10 @@ fn snapshot(root: &Path) -> TestResult<Vec<String>> {
         ("meta", "SELECT * FROM meta ORDER BY key"),
         ("comments", "SELECT * FROM comments ORDER BY id"),
         (
+            "approvals",
+            "SELECT * FROM approvals ORDER BY document_id, number",
+        ),
+        (
             "comment_fts",
             "SELECT rowid, body FROM comment_fts ORDER BY rowid",
         ),

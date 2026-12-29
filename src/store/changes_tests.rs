@@ -18,6 +18,7 @@ fn at(id: &str, revision: u64, last_comment: u64) -> Position {
         document_id: id.into(),
         revision: Some(revision),
         last_comment: Some(last_comment),
+        last_approval: Some(0),
     }
 }
 
@@ -734,4 +735,103 @@ fn an_age_limit_says_nothing_of_a_hidden_review() {
         assert_eq!((answer.passed_over, answer.ahead), (false, vec![]));
         assert_eq!(answer.documents[0].since, from(at("JD-1", 1, 0)));
     }
+}
+
+/// An approval of the main file of `id` that `by`, an API key, states.
+fn approval(fx: &mut Fixture, id: &str, by: &str) {
+    let named = fields(json!({"approved_by": by}));
+    let key = actor().with_key("k1");
+    let done = fx.store.change_front_matter(&key, id, &named, &[], None);
+    assert_eq!(done.unwrap().warnings, [] as [String; 0]);
+}
+
+/// The numbers of the approvals reported for each document.
+fn approvals(answer: &Changes) -> Vec<(&str, Vec<u64>)> {
+    let numbers = |change: &DocumentChange| change.approvals.iter().map(|a| a.number).collect();
+    let changes = answer.changes.iter();
+    changes
+        .map(|change| (change.document_id.as_str(), numbers(change)))
+        .collect()
+}
+
+/// JD-173 REQ-07: approvals count from their own number, as comments do,
+/// in a document and in a review of it.
+#[test]
+fn approvals_count_from_their_own_number() {
+    let mut fx = plan();
+    review(&mut fx, "Review", "JD-1");
+    let start = check(&fx, &[first("JD-1")]);
+    approval(&mut fx, "JD-1", "Ann");
+    approval(&mut fx, "JD-1", "Bo");
+    approval(&mut fx, "JD-2", "Ann");
+    let answer = next(&fx, &start);
+    assert_eq!(
+        approvals(&answer),
+        [("JD-1", vec![1, 2]), ("JD-2", vec![1])]
+    );
+    assert_eq!(next(&fx, &answer).changes, []);
+
+    // The number alone, with every revision known.
+    let known = |last_approval| Position {
+        last_approval,
+        ..at("JD-1", 3, 0)
+    };
+    for (last_approval, expected) in [
+        (Some(0), vec![("JD-1", vec![1, 2])]),
+        (Some(1), vec![("JD-1", vec![2])]),
+        (Some(2), vec![]),
+        (None, vec![]),
+    ] {
+        let answer = check(&fx, &[from(known(last_approval))]);
+        let of_plan: Vec<_> = approvals(&answer)
+            .into_iter()
+            .filter(|(id, _)| *id == "JD-1")
+            .collect();
+        assert_eq!(of_plan, expected, "{last_approval:?}");
+        // The review is new to one who knows the plan without it.
+        assert!(answer.changes.iter().any(|c| c.new), "{answer:?}");
+    }
+    // Only the approval number says that the caller knows the plan.
+    let only = Position {
+        last_approval: Some(1),
+        ..first("JD-1").at
+    };
+    let answer = check(&fx, &[from(only)]);
+    assert_eq!(approvals(&answer), [("JD-1", vec![2]), ("JD-2", vec![1])]);
+    assert_eq!(answer.changes[0].revisions, []);
+
+    // One that is too high places the document ahead.
+    let answer = check(&fx, &[from(known(Some(3)))]);
+    assert_eq!(answer.ahead, ["JD-1"]);
+}
+
+#[test]
+fn approvals_are_cut_and_aged_as_comments_are() {
+    let mut fx = plan();
+    for n in 0..=MAX_LISTED_CHANGES {
+        approval(&mut fx, "JD-1", &format!("Person {n}"));
+    }
+    let most = MAX_LISTED_CHANGES as u64;
+    let answer = check(&fx, &[from(at("JD-1", 1, 0))]);
+    assert!(answer.changes[0].more_approvals);
+    assert_eq!(
+        approvals(&answer),
+        [("JD-1", (2..=most + 1).collect::<Vec<_>>())]
+    );
+    let sent = answer.documents[0].now.clone();
+    fx.clock.advance(600);
+    approval(&mut fx, "JD-1", "The last");
+    let position = from(at("JD-1", 1, 0));
+    let answer = check_within(&fx, &[position], Some(300));
+    assert!(answer.passed_over);
+    assert_eq!(approvals(&answer), [("JD-1", vec![most + 2])]);
+    assert!(!answer.changes[0].more_approvals);
+    assert_eq!(answer.documents[0].since, sent);
+    let newest = crate::clock::format_timestamp(fx.clock.now());
+    assert_eq!(answer.changes[0].at(), Some(newest.as_str()));
+
+    // One already known stays known, however little the limit passes over.
+    let known = answer.documents[0].now.clone();
+    let again = check_within(&fx, &[known], Some(300));
+    assert_eq!((again.changes, again.passed_over), (vec![], false));
 }

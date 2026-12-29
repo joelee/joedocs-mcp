@@ -73,7 +73,7 @@ ssh -V
 Set `V` to the version and `T` to your system: `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` or `aarch64-apple-darwin`.
 
 ```bash
-V=0.7.8 T=x86_64-unknown-linux-musl
+V=0.7.9 T=x86_64-unknown-linux-musl
 A="joedocs-$V-$T.tar.gz"
 D=$(mktemp -d) && cd "$D" &&
   gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS -p SHA256SUMS.sig &&
@@ -95,7 +95,7 @@ It is **good** when the signature line says so, and the archive's name is follow
 
 ```text
 Good "joedocs-release" signature for joedocs with MLDSA44-ED25519 key SHA256:99qihgbr...
-joedocs-0.7.8-x86_64-unknown-linux-musl.tar.gz: OK
+joedocs-0.7.9-x86_64-unknown-linux-musl.tar.gz: OK
 ```
 
 When it stops, the last lines say why:
@@ -185,7 +185,7 @@ The key can change in three ways. They look alike from outside, but what a user 
 
 You still have the old key, and nobody else does: a new computer, or a better kind of key.
 
-**The maintainer** makes the new key and adds its line, and keeps the old line, so that earlier releases can still be checked. Name the new fingerprint in the README and the changelog of a release that you still sign with the **old** key, and sign with the new one from the next release on.
+**The maintainer** makes the new key and adds its line, and keeps the old line, so that earlier releases can still be checked. Name the new fingerprint in the README, on a line of its own below the old one, and in the changelog of a release that you still sign with the **old** key, and sign with the new one from the next release on.
 
 **A user** checks that release as always, with the file they kept. The archive holds the README, so whoever trusts the old key can trust the new fingerprint in it: `tar xzOf "$A" README.md | grep SHA256:` shows it. Then run [Once: get the key](#once-get-the-key-and-confirm-it) again with that fingerprint. It adds the new key and keeps the old one.
 
@@ -193,7 +193,27 @@ You still have the old key, and nobody else does: a new computer, or a better ki
 
 The key or its passphrase is gone, and nobody else has it. Nothing is at risk, and the earlier signatures stay good. But no signature can vouch for the new key.
 
-**The maintainer** makes a new key and adds its line, and keeps the old line. In the README's Install section, put the new fingerprint in place of the old one, on a line of its own. Say there and in the changelog that the old key is lost, and from which day. The next release is the first that the new key signs, and its tag is signed with the git key as always.
+**The maintainer** makes a new key, and changes three files in one pull request:
+
+1. **`docs/release-signers`.** Keep the old line, so that earlier releases can still be checked, and mark it as lost: directly above it, put a comment with the day and the old fingerprint. Then add the new key, with its fingerprint in a comment.
+
+   ```text
+   # Lost on 2027-01-15: SHA256:<the old fingerprint>
+   joedocs namespaces="joedocs-release" ssh-mldsa44-ed25519 AAAA...
+   #
+   # The maintainer's key, from 2027-01-16:
+   # SHA256:<the new fingerprint>
+   joedocs namespaces="joedocs-release" ssh-mldsa44-ed25519 AAAA...
+   ```
+
+   The mark must read exactly like that. A key without one is current.
+
+2. **`README.md`,** in the Install section: put the new fingerprint in place of the old one, on a line of its own. Say below it that the old key is lost, and from which day. If you name the old fingerprint there, do it within a sentence, never on a line of its own.
+3. **`CHANGELOG.md`:** say the same.
+
+`just release-test` checks the first two: each current key is on a line of its own in the README, a lost one is not, and one key at least is current. It does not stop a release, so run it before you open the pull request.
+
+The next release is the first that the new key signs, and its tag is signed with the git key as always.
 
 **A user** confirms the new fingerprint in two places, and only then runs [Once: get the key](#once-get-the-key-and-confirm-it) with it:
 
@@ -232,7 +252,7 @@ Somebody else may have it, and can sign what they like.
 
 **The maintainer** acts at once:
 
-1. Take its line out of `docs/release-signers` on `main`, and put a new key's line in.
+1. Take its line and its comment out of `docs/release-signers` on `main`, and put a new key's in. Never mark a stolen key as lost: whoever uses the file would go on trusting it.
 2. Put a note at the top of the README and in the changelog: from which day the old fingerprint must not be trusted, the new one, and whether the git key may be gone too (it may, if the whole computer is). In the Install section, put the new fingerprint in place of the old one.
 3. Sign the earlier releases again: `just sign-release vX.Y.Z --replace`. It first checks every archive against GitHub's attestation, which does not depend on this key, so it does not sign one that was exchanged.
 

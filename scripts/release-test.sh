@@ -1068,23 +1068,43 @@ run_release "$tag" --key "$work/release-key"
 check_hybrid "what GitHub holds after the upload is checked again" \
     '[ $status = 1 ] && grep -q "FAILED at the check after the upload" "$case_dir/out"'
 
-# The repository's own keys: the hybrid type, for this use only, and each
-# one's fingerprint in the README and the file's comments.
+# The key list $1 and the README $2, by default the repository's own. Each key
+# is of the hybrid type, for this use only, and has its fingerprint in the
+# list's comments. A key with "# Lost on YYYY-MM-DD: <its fingerprint>" above it
+# is lost: earlier signatures are checked with it. Any other is current, and
+# the README names it on a line of its own, which the guide looks for. At least
+# one is current.
 keys_documented() {
-    local signers=$source_scripts/../docs/release-signers line fingerprint found=0
-    while read -r line; do
-        case "$line" in "#"* | "") continue ;; esac
-        found=1
+    local signers=${1:-$source_scripts/../docs/release-signers} readme=${2:-$source_scripts/../README.md}
+    local line fingerprint lost="" current=0
+    # A last line without a line break is a line too.
+    while read -r line || [ -n "$line" ]; do
+        case "$line" in
+            "# Lost"*)
+                # One mark for one key, with the day.
+                [ -z "$lost" ] && [[ "$line" =~ ^"# Lost on "[0-9]{4}-[0-9]{2}-[0-9]{2}": "(SHA256:[A-Za-z0-9+/]{43})$ ]] || return 1
+                lost=${BASH_REMATCH[1]}
+                continue
+                ;;
+            "#"* | "") continue ;;
+        esac
         [[ "$line" == 'joedocs namespaces="joedocs-release" ssh-mldsa44-ed25519 '* ]] || return 1
         echo "${line#* * }" >"$work/documented.pub"
         fingerprint=$(ssh-keygen -lf "$work/documented.pub" | cut -d' ' -f2) || return 1
-        # In the README on a line of its own, which the guide looks for.
-        grep -qxF "$fingerprint" "$source_scripts/../README.md" || return 1
-        grep -qF "$fingerprint" "$source_scripts/../docs/release-signers" || return 1
+        grep '^#' "$signers" | grep -qF "$fingerprint" || return 1
+        if [ -n "$lost" ]; then
+            [ "$lost" = "$fingerprint" ] || return 1
+            ! grep -qxF "$fingerprint" "$readme" || return 1
+            lost=""
+        else
+            grep -qxF "$fingerprint" "$readme" || return 1
+            current=1
+        fi
     done <"$signers"
-    [ "$found" = 1 ]
+    # A mark needs a key below it.
+    [ -z "$lost" ] && [ "$current" = 1 ]
 }
-check_hybrid "the keys in docs/release-signers are hybrid, with their fingerprints in the README" keys_documented
+check_hybrid "the keys in docs/release-signers are hybrid, and the README names the current ones" keys_documented
 
 # 42. The documented commands. Each block is run as it is written, in a home
 # folder of its own, against a release of the version it names.
@@ -1328,10 +1348,116 @@ keys_changed() {
             '[ $status = 0 ] && keeps_only spaces-key && trusts spaces-key && ! trusts release-key'
     done
 }
+# A new case of the maintainer's two files, as copies: the README and the
+# repository's key list, with the throwaway release-key as the one key there is.
+documented_case() {
+    new_key_case "documented-$1"
+    readme=$case_dir/README.md
+    kept=$FAKE/release-signers
+    : >"$case_dir/out"
+    awk -v key="$(fingerprint release-key)" \
+        '/^SHA256:/ { if (!found++) print key; next } { print } END { exit !found }' "$docs_root/README.md" >"$readme"
+    grep '^#' "$docs_root/docs/release-signers" | grep -v SHA256: >"$kept"
+    current_key release-key
+}
+# Adds the key $1 to the list as the guide says: its fingerprint in a comment,
+# after the mark $2 when it has one, and its line.
+current_key() {
+    {
+        echo "# ${2:-The key: }$(fingerprint "$1")"
+        echo "joedocs namespaces=\"joedocs-release\" $(public "$1") $1"
+    } >>"$kept"
+}
+# Puts the fingerprint of the key $2 in place of the key $1's in the README.
+readme_names() {
+    sed "s|^$(fingerprint "$1")\$|$(fingerprint "$2")|" "$readme" >"$readme.new" && mv "$readme.new" "$readme"
+}
+# The mark of a lost key as the guide shows it, without the fingerprint.
+guide_mark() { sed -n 's/^ *# \(Lost on 2027-01-15: \)SHA256:.*/\1/p' "$docs_root/docs/release-signing.md"; }
+# The two files after the loss of release-key, as the guide tells the
+# maintainer to write them: spaces-key is the new one.
+lost_case() {
+    documented_case "$1"
+    grep -v -e "$(fingerprint release-key)" -e ' release-key$' "$kept" >"$kept.new"
+    mv "$kept.new" "$kept"
+    current_key release-key "$(guide_mark)"
+    current_key spaces-key
+    readme_names release-key spaces-key
+    echo "The key before, $(fingerprint release-key), is lost." >>"$readme"
+}
+# The maintainer's files after a planned change, a loss and a theft, checked as
+# the repository's own are.
+keys_recorded() {
+    local new old kind
+    new=$(fingerprint spaces-key)
+    old=$(fingerprint release-key)
+    documented_case one-key
+    check "one current key, documented" 'keys_documented "$kept" "$readme"'
+    documented_case planned
+    current_key spaces-key
+    check "a second current key that the README does not name is refused" '! keys_documented "$kept" "$readme"'
+    echo "$new" >>"$readme"
+    check "two current keys, both in the README" 'keys_documented "$kept" "$readme"'
+    # The last line of a file edited by hand may have no line break.
+    documented_case last-line
+    truncate -s -1 "$kept"
+    check "a last line without a line break is read" 'keys_documented "$kept" "$readme"'
+    echo >>"$kept"
+    current_key spaces-key
+    truncate -s -1 "$kept"
+    check "an undocumented key in a last line without a line break is refused" \
+        '[ -n "$(tail -c 1 "$kept")" ] && ! keys_documented "$kept" "$readme"'
+
+    lost_case lost
+    check "after a loss, the files the guide asks for pass" 'keys_documented "$kept" "$readme"'
+    check "after a loss, an earlier release still verifies with the old key, and a new one with the new" \
+        'trusts release-key && trusts spaces-key && trusts_none_of other-key'
+    for kind in no-current-line lost-line-left no-comment every-key-lost mark-of-another-key mark-without-key mark-without-day; do
+        lost_case "lost-$kind"
+        case $kind in
+            no-current-line) grep -vxF "$new" "$readme" >"$readme.new" && mv "$readme.new" "$readme" ;;
+            lost-line-left) echo "$old" >>"$readme" ;;
+            no-comment) sed "s|^# The key: $new\$|# The new key:|" "$kept" >"$kept.new" && mv "$kept.new" "$kept" ;;
+            every-key-lost)
+                sed "s|^# The key: $new\$|# Lost on 2027-02-20: $new|" "$kept" >"$kept.new" && mv "$kept.new" "$kept"
+                grep -vxF "$new" "$readme" >"$readme.new" && mv "$readme.new" "$readme"
+                ;;
+            mark-of-another-key)
+                sed "s|^\(# Lost on 2027-01-15: \).*|\1$(fingerprint other-key)|" "$kept" >"$kept.new" && mv "$kept.new" "$kept"
+                echo "# $old" >>"$kept"
+                ;;
+            mark-without-key) echo "# Lost on 2027-02-20: $(fingerprint other-key)" >>"$kept" ;;
+            mark-without-day) sed "s|^# Lost on 2027-01-15: |# Lost: |" "$kept" >"$kept.new" && mv "$kept.new" "$kept" ;;
+        esac
+        check "after a loss, refused: $kind" '! keys_documented "$kept" "$readme"'
+    done
+
+    # The old key goes out of the file, and the new one takes its place.
+    documented_case stolen
+    grep -v -e "$old" -e ' release-key$' "$kept" >"$kept.new"
+    mv "$kept.new" "$kept"
+    current_key spaces-key
+    readme_names release-key spaces-key
+    check "after a theft, the files the guide asks for pass, without the old key" \
+        'keys_documented "$kept" "$readme" && ! grep -qF "$(public release-key)" "$kept" && ! grep -qF "$old" "$readme"'
+    check "after a theft, the old key's signature is refused" 'trusts spaces-key && ! trusts release-key'
+}
+# What a user does after a loss: the guide's first block, with the maintainer's
+# list and the new fingerprint.
+lost_key_fetched() {
+    for shell in "${shells[@]}"; do
+        lost_case "fetched-$shell"
+        keep_key "$(fingerprint spaces-key)"
+        check "after a loss, the guide keeps the confirmed new key ($shell)" \
+            '[ $status = 0 ] && keeps_only spaces-key'
+    done
+}
 if $hybrid; then
     keys_kept first
     keys_kept again
     keys_changed
+    keys_recorded
+    lost_key_fetched
 else
     skip "the guide's block that gets the key" "OpenSSH 10.6 or later"
 fi
@@ -1427,8 +1553,35 @@ keys_confirmed() {
         done
     done
 }
+# After a loss, the guide's block confirms the new key alone: the README in the
+# signed tag is the copy that the maintainer wrote.
+lost_key_confirmed() {
+    local maintainer after key
+    # In the keyring that keys_confirmed made.
+    maintainer=$(new_git_key "Maintainer <maintainer@example.invalid>")
+    ours_gpg --armor --export >"$work/github.gpg"
+    for shell in "${shells[@]}"; do
+        lost_case "confirmed-$shell"
+        after=$readme
+        for key in spaces-key release-key; do
+            new_confirm_case "lost-$key" none
+            cp "$after" "$repo_dir/README.md"
+            git -C "$repo_dir" commit -q -a -m "Release $version, with the new key"
+            sign_tag "$maintainer" "$tag"
+            confirm_key "$(fingerprint "$key")" "$maintainer"
+            if [ $key = spaces-key ]; then
+                check "after a loss, the guide confirms the new key ($shell)" \
+                    '[ $status = 0 ] && grep -q "^Confirmed: $tag is signed by $maintainer and names $(fingerprint spaces-key)" "$case_dir/out" && left_alone'
+            else
+                check "after a loss, the guide does not confirm the lost key ($shell)" \
+                    '[ $status != 0 ] && grep -q "^Not confirmed" "$case_dir/out" && left_alone'
+            fi
+        done
+    done
+}
 if command -v gpg >/dev/null; then
     keys_confirmed
+    if $hybrid; then lost_key_confirmed; fi
 else
     skip "the guide's block that confirms a new key" gpg
 fi

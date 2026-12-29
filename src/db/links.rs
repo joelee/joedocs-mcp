@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension as _, params};
 
-use super::DocumentRow;
+use super::{DocumentRow, FileRow};
 use crate::document::links::{BodyLink, body_links, first_heading};
 
 /// One front matter value that may name a document.
@@ -76,13 +76,63 @@ pub fn main_field(
     document_id: &str,
     key: &str,
 ) -> rusqlite::Result<Option<String>> {
+    file_field(conn, document_id, None, key)
+}
+
+/// The first value of `key` in the sub-file `file_id` of `document_id`, or
+/// in its main file for `None`, if any.
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub fn file_field(
+    conn: &Connection,
+    document_id: &str,
+    file_id: Option<i64>,
+    key: &str,
+) -> rusqlite::Result<Option<String>> {
     conn.query_row(
-        "SELECT value FROM doc_fields WHERE document_id = ?1 AND key = ?2 AND file_id IS NULL
+        "SELECT value FROM doc_fields WHERE document_id = ?1 AND key = ?2 AND file_id IS ?3
          ORDER BY rowid LIMIT 1",
-        params![document_id, key],
+        params![document_id, key, file_id],
         |row| row.get(0),
     )
     .optional()
+}
+
+/// The first value of `key` in each live file of `document_id` that has
+/// one, with the file (`None` for the main file).
+///
+/// # Errors
+///
+/// Returns an error when a query fails.
+pub fn key_values(
+    conn: &Connection,
+    document_id: &str,
+    key: &str,
+) -> rusqlite::Result<Vec<(Option<FileRow>, String)>> {
+    let mut values = Vec::new();
+    if let Some(value) = file_field(conn, document_id, None, key)? {
+        values.push((None, value));
+    }
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT file_id FROM doc_fields
+         WHERE document_id = ?1 AND key = ?2 AND file_id IS NOT NULL",
+    )?;
+    let files: Vec<i64> = stmt
+        .query_map(params![document_id, key], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    if files.is_empty() {
+        return Ok(values);
+    }
+    for file in super::live_files(conn, document_id)? {
+        if files.contains(&file.id)
+            && let Some(value) = file_field(conn, document_id, Some(file.id), key)?
+        {
+            values.push((Some(file), value));
+        }
+    }
+    Ok(values)
 }
 
 /// The live documents of `doc_type`, in the project of `row`, whose main

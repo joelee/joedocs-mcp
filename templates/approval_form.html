@@ -1,0 +1,65 @@
+{% extends "layout.html" %}
+{% block scripts %}{% if asked.is_some() %}<script src="{{ assets.editor|safe }}" defer></script>{% endif %}{% endblock %}
+{% block content %}
+<div class="page-head doc-head">
+  <p class="crumbs"><a href="/admin/projects/{{ document.project }}">{{ document.project }}</a> / <a href="/admin/documents/{{ document.id }}"><code>{{ document.id }}</code></a>{% if let Some(name) = file %} / <a href="{{ back_href }}">{{ name }}</a>{% endif %} / Approval request</p>
+  <h1>Approval request on <span class="nowrap">{{ document.id }}</span></h1>
+  <p class="doc-meta"><span>{{ document.title }}</span></p>
+</div>
+{% if let Some((text, changes)) = refused.page %}<p class="notice error" role="alert">{{ text }}{% if let Some(href) = changes %} <a href="{{ href }}" target="_blank" rel="noopener">See what changed<span class="visually-hidden"> (opens in a new tab)</span></a>, then answer again.{% endif %}</p>{% endif %}
+{% if let Some(request) = asked %}
+<section class="card approval-asked" aria-labelledby="asked-heading">
+  <h2 id="asked-heading">What is asked</h2>
+  <p class="approval-text">{{ request.text }}</p>
+  <dl class="facts">
+    {% if let Some((author, client, at)) = request.by %}<dt>Asked by</dt><dd>{{ author }} <span class="hint">({{ client }})</span> <time datetime="{{ at }}">{{ at }}</time></dd>{% endif %}
+    <dt>File</dt><dd>{% if let Some(name) = file %}{{ name }}{% else %}The main file{% endif %}, revision {{ request.revision }}</dd>
+    {% if let Some(before) = request.earlier %}<dt>Before</dt><dd><a href="{{ before.href }}"><code>{{ before.id }}</code></a> approved revision {{ before.revision }}{% if let Some(href) = before.changes %}: <a href="{{ href }}" target="_blank" rel="noopener">what changed since<span class="visually-hidden"> (opens in a new tab)</span></a>{% endif %}</dd>{% endif %}
+  </dl>
+  <p><a href="{{ request.read_href }}" target="_blank" rel="noopener">Read revision {{ request.revision }}<span class="visually-hidden"> (opens in a new tab)</span></a></p>
+</section>
+{% if approves %}
+<section class="card" aria-labelledby="approve-heading">
+  <h2 id="approve-heading">Approve</h2>
+  <p>Records your approval of revision {{ request.revision }} and takes the request off. It does not change the status.</p>
+  <form method="post" action="{{ approve_href }}" class="stack approval-form" data-busy="Approving…" data-max-bytes="{{ max_bytes }}">
+    <p class="notice error" role="alert" data-too-long hidden></p>
+    <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+    {% if let Some(name) = file %}<input type="hidden" name="file" value="{{ name }}">{% endif %}
+    <input type="hidden" name="request" value="{{ request.text }}">
+    <input type="hidden" name="revision" value="{{ request.revision }}">
+    <label for="approval-note">Note <span class="hint">optional, kept with the approval</span></label>
+    <textarea id="approval-note" name="note" rows="3">{% if refused.note.starts_with('\n') %}{{ "\n" }}{% endif %}{{ refused.note }}</textarea>
+    {% include "approval_code.html" %}
+    <div class="form-actions"><button type="submit">Approve revision {{ request.revision }}</button></div>
+  </form>
+</section>
+{% endif %}
+<section class="card" aria-labelledby="feedback-heading">
+  <h2 id="feedback-heading">Send feedback</h2>
+  <p>Adds your text as a comment and takes the request off. It approves nothing.</p>
+  {% if let Some(text) = refused.feedback %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}
+  <form method="post" action="{{ feedback_href }}" class="stack comment-form" data-busy="Sending…" data-max-bytes="{{ max_bytes }}">
+    <p class="notice error" role="alert" data-too-long hidden></p>
+    <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+    {% if let Some(name) = file %}<input type="hidden" name="file" value="{{ name }}">{% endif %}
+    <input type="hidden" name="request" value="{{ request.text }}">
+    <input type="hidden" name="revision" value="{{ request.revision }}">
+    {% include "markdown_editor.html" %}
+    <div class="form-actions"><button type="submit">Send feedback</button></div>
+  </form>
+</section>
+{% include "markdown_picker.html" %}
+{% include "markdown_help.html" %}
+{% else %}
+<p>{% if let Some(name) = file %}{{ name }} of {% endif %}{{ document.id }} asks for no approval now: there is nothing to approve.</p>
+{% if let Some(text) = self.kept() %}
+<section class="card" aria-labelledby="kept-heading">
+  <h2 id="kept-heading">Your text</h2>
+  <p>It was not sent. Copy it to <a href="/admin/documents/{{ document.id }}/comments/new">an ordinary comment</a> if it is still wanted.</p>
+  <pre class="source approval-kept"><code>{{ text }}</code></pre>
+</section>
+{% endif %}
+{% endif %}
+<p><a href="{{ back_href }}">Back to {{ document.id }}</a></p>
+{% endblock %}

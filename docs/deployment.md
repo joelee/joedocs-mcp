@@ -23,14 +23,14 @@ flowchart LR
 | Linux or macOS | A prebuilt binary from [GitHub Releases](https://github.com/joelee/joedocs-mcp/releases) (0.4.3 or later; below) |
 | Linux or macOS | `cargo install joedocs --locked` (Rust 1.99 or newer and a C compiler; installs to `~/.cargo/bin`) |
 | Linux or macOS | `cargo binstall joedocs` (with [cargo-binstall](https://github.com/cargo-bins/cargo-binstall)): downloads the release archive for Linux x86_64 and aarch64 and Apple silicon Macs into `~/.cargo/bin` instead of compiling (the metadata is in `Cargo.toml` from 0.5.7). Intel Macs and other targets have no archive and build from source. It does not check the attestation |
-| Docker | `docker run -d --name joedocs -p 127.0.0.1:8750:8750 -v joedocs-vault:/data/vault -v joedocs-state:/data/state joeworks/joedocs:0.7.8` (from 0.5.6, on Docker Hub and `ghcr.io/joelee/joedocs`; see the [Docker installation guide](docker.md)) |
+| Docker | `docker run -d --name joedocs -p 127.0.0.1:8750:8750 -v joedocs-vault:/data/vault -v joedocs-state:/data/state joeworks/joedocs:0.7.9` (from 0.5.6, on Docker Hub and `ghcr.io/joelee/joedocs`; see the [Docker installation guide](docker.md)) |
 
 JoeDocs needs `git` at run time (`sudo pacman -S git`, `sudo apt install git`, or the Xcode Command Line Tools on macOS).
 
 **Prebuilt binaries.** Each release has `joedocs-X.Y.Z-<target>.tar.gz` for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` (static, so they run on any distribution) and `aarch64-apple-darwin` (Apple silicon), with a `SHA256SUMS` file and a build-provenance attestation for each archive. When GitHub has no macOS runner free at release time, the macOS archive follows later, and the release notes say so until it is there (Homebrew and `cargo binstall joedocs` build from source on a Mac meanwhile). Check both before installing. Set `T` to your target; it needs [`gh`](https://cli.github.com) 2.68 or later:
 
 ```bash
-V=0.7.8 T=x86_64-unknown-linux-musl
+V=0.7.9 T=x86_64-unknown-linux-musl
 A="joedocs-$V-$T.tar.gz"
 D=$(mktemp -d) && cd "$D" &&
   gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS &&
@@ -189,7 +189,7 @@ claude mcp add --transport http --scope user joedocs https://docs.example.ts.net
 claude mcp get joedocs        # Connected
 ```
 
-In a session, `/mcp` should list twenty-eight JoeDocs tools. Ask *"List my JoeDocs projects"* to check the key's grants.
+In a session, `/mcp` should list twenty-nine JoeDocs tools. Ask *"List my JoeDocs projects"* to check the key's grants.
 
 Or install the **JoeDocs plugin for Claude Code**, which adds the server. Either way the [skills](skills/README.md) come from the server (0.7.4), with nothing to install. It reads the URL from `JOEDOCS_URL` (default `http://127.0.0.1:8750/mcp`) and the key from `JOEDOCS_API_KEY`, so set both in the environment Claude Code starts from (see below for keeping the key out of files), then run `/plugin marketplace add joelee/joedocs-mcp` and `/plugin install joedocs@joedocs` in a session. Use the plugin or `claude mcp add`, not both: together they give two JoeDocs servers (see [the skills' Install section](skills/README.md#install)).
 
@@ -324,7 +324,7 @@ A name that is no user's is locked the same way, so a refusal never says whether
 
 ## 6b. Admin web interface
 
-The admin API can also serve pages for a browser under `/admin/`, each person seeing and doing what their [roles](#6a-manage-from-another-machine) allow: browse, search and read documents, edit and create those of the editable types (`documents.editable_types`, 0.7.3), revert and comment on any, follow history and diffs, manage projects and keys, read the audit log, restore archives, and check, reindex or back up the store (the [reference](reference/admin-web-interface.md) lists every page). It is off until you turn it on, and needs the admin API.
+The admin API can also serve pages for a browser under `/admin/`, each person seeing and doing what their [roles](#6a-manage-from-another-machine) allow: browse, search and read documents, edit and create those of the editable types (`documents.editable_types`, 0.7.3), revert and comment on any, answer a request for an approval (0.7.9), follow history and diffs, manage projects and keys, read the audit log, restore archives, and check, reindex or back up the store (the [reference](reference/admin-web-interface.md) lists every page). It is off until you turn it on, and needs the admin API.
 
 1. On the server, turn both on and restart the service:
 
@@ -344,6 +344,8 @@ The admin API can also serve pages for a browser under `/admin/`, each person se
 
 - Add the public name to `server.allowed_hosts` and let the proxy pass the `Host` through. `tailscale serve` and Caddy's `reverse_proxy` do; with nginx, set `proxy_set_header Host $host;`.
 - If your proxy rewrites `Host` to the backend address instead, add the public origin to `server.allowed_origins`, for example `allowed_origins = ["https://docs.example.net"]`, or every sign-in is refused as "not sent from this site".
+
+**Approving.** An agent can ask for an approval on a document, and an admin of the project gives it in the web interface, with a fresh code from their authenticator (0.7.9; [how](reference/admin-web-interface.md)). The code stops somebody at a browser that you left signed in from approving in your name. It does not stop somebody who can change the server's own files. `approvals.require_totp = false` turns it off, and each record says which way it was given. Approving in the agent's chat goes on as before; to accept approvals from the web interface only, say so in the project's `AGENTS.md` ([Approving](skills/README.md#approving)).
 
 **PlantUML diagrams.** The bundled renderer draws Mermaid diagrams in the browser. With `admin.use_plantuml_cli = true` (0.5.7) and the `plantuml` command installed on the server (for example `pacman -S plantuml`, `apt install plantuml` or `brew install plantuml`; it needs Java), JoeDocs draws PlantUML diagrams itself and no diagram text leaves the server. `serve` looks for `plantuml` on its own `PATH` when it starts: a systemd unit gets systemd's default `PATH` (`/usr/local/bin` and `/usr/bin`, among others), so a `plantuml` installed elsewhere needs a symlink in one of those, or an `Environment=PATH=...` line in a drop-in (`systemctl --user edit joedocs`). When it is not found, `serve` logs a warning and uses the next mode below; `joedocs status` shows the mode in use (`PlantUML diagrams: ...`). Otherwise, PlantUML diagrams are shown as source unless `admin.web_plantuml_url` names a PlantUML server, such as `https://www.plantuml.com/plantuml`. The admin's browser then fetches each diagram from `<url>/svg/<encoded diagram text>`, so **that server receives the text of every diagram you view**; JoeDocs itself sends nothing. For private diagrams run your own server, for example the `plantuml/plantuml-server` container on the same machine, and set its address (`http://127.0.0.1:8080` is allowed only on loopback; use `https://` otherwise).
 

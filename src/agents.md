@@ -57,6 +57,7 @@ These change the store or what clients can do. Explain what you intend and why, 
 - Print, log, copy or store an API token. `key create` and `key rotate` show a token once; hand it to the operator and do not keep it.
 - Edit, move or delete anything in the state directory by hand: not `joedocs.db`, not `history.git`, not the lock file.
 - Edit, add or delete files in the vault directly. Documents change through the MCP tools, so every change becomes a revision. A hand edit is reported by `joedocs check` as drift. The same holds for a project's own `AGENTS.md` and `ABOUT.md`: they change through `update_project` only, and a hand edit stops the next write to them with `integrity`. Key files (`.joedocs.toml` at the vault root and in each project's folder) change through `joedocs front-matter put` only.
+- Sign in as a person, or approve, answer or withdraw an approval in the web interface: a record there says that a person decided.
 - Run `joedocs init` over an existing vault, or delete the vault or state directory.
 - Turn off checks to make an error go away. Report it instead.
 

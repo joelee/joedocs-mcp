@@ -406,6 +406,20 @@ pub fn record_user_login(conn: &Connection, id: &str, step: i64, at: &str) -> ru
     Ok(())
 }
 
+/// Records that the code of TOTP `step` was used, for something other than
+/// signing in: the time of the last sign-in stays (JD-173 D-13).
+///
+/// # Errors
+///
+/// Returns an error when the statement fails.
+pub fn record_totp_step(conn: &Connection, id: &str, step: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE users SET last_totp_step = ?2 WHERE id = ?1",
+        params![id, step],
+    )?;
+    Ok(())
+}
+
 /// Disables (`Some(at)`) or enables (`None`) a user.
 ///
 /// # Errors

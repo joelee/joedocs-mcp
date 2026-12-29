@@ -1,7 +1,7 @@
 //! What changed in some documents since the caller last looked (JD-164
-//! REQ-02, REQ-03, REQ-15): their new revisions and comments, and whether
-//! the status or the `attention` flag changed, with the reviews that name
-//! them. It says what changed and where each document stands now, never the
+//! REQ-02, REQ-03, REQ-15): their new revisions, comments and approvals
+//! (JD-173 REQ-07), and whether the status or the `attention` flag changed,
+//! with the reviews that name them. It says what changed and where each document stands now, never the
 //! text of a document, a comment, a summary or the flag, nor a title: the
 //! caller reads those with the other tools.
 
@@ -13,7 +13,7 @@ use super::comments::{RESOLVED_ATTENTION, comment_path};
 use super::documents::{ARCHIVE, integrity, parse_id};
 use super::{Error, Store};
 use crate::clock::format_timestamp;
-use crate::db::{self, DocumentRow};
+use crate::db::{self, ApprovalKind, DocumentRow};
 use crate::document::front_matter;
 
 /// Most documents one check may name.
@@ -39,6 +39,8 @@ pub struct Position {
     pub revision: Option<u64>,
     /// The highest comment number the caller knows.
     pub last_comment: Option<u64>,
+    /// The highest approval number the caller knows.
+    pub last_approval: Option<u64>,
 }
 
 /// A document to check, and its reviews as the caller last saw them.
@@ -112,6 +114,27 @@ pub struct NewCommentMade {
     pub resolved_attention: bool,
 }
 
+/// One new approval, or the withdrawal of one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewApprovalMade {
+    /// Its number in the document.
+    pub number: u64,
+    /// What it is.
+    pub kind: ApprovalKind,
+    /// The number of the approval a withdrawal ends.
+    pub withdraws: Option<u64>,
+    /// The approved file's path then; `None` for the main file.
+    pub file: Option<String>,
+    /// The approved revision.
+    pub revision: Option<u64>,
+    /// The key or user that wrote it.
+    pub author: String,
+    /// The client it was written with.
+    pub client: String,
+    /// When (UTC).
+    pub at: String,
+}
+
 /// A status that is not what the caller last saw.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusChange {
@@ -157,6 +180,10 @@ pub struct DocumentChange {
     pub comments: Vec<NewCommentMade>,
     /// Whether there are more new comments, older than those listed.
     pub more_comments: bool,
+    /// Its new approvals and withdrawals, oldest first.
+    pub approvals: Vec<NewApprovalMade>,
+    /// Whether there are more of them, older than those listed.
+    pub more_approvals: bool,
     /// Its status, when it changed.
     pub status: Option<StatusChange>,
     /// Its `attention` flag, when it changed.
@@ -164,12 +191,13 @@ pub struct DocumentChange {
 }
 
 impl DocumentChange {
-    /// When the newest of its revisions and comments was made.
+    /// When the newest of its revisions, comments and approvals was made.
     #[must_use]
     pub fn at(&self) -> Option<&str> {
         let revision = self.revisions.last().map(|r| r.at.as_str());
         let comment = self.comments.last().map(|c| c.at.as_str());
-        revision.max(comment)
+        let approval = self.approvals.last().map(|a| a.at.as_str());
+        revision.max(comment).max(approval)
     }
 }
 
@@ -194,6 +222,7 @@ impl Position {
             document_id: row.id.clone(),
             revision: Some(known.revision),
             last_comment: Some(known.last_comment),
+            last_approval: Some(known.last_approval),
         }
     }
 
@@ -211,12 +240,13 @@ fn id_of(position: &Position) -> Result<String, Error> {
     Ok(parse_id(&position.document_id)?.to_string())
 }
 
-/// The revision and the comment number up to which the caller knows a
-/// document.
+/// The revision, and the comment and approval numbers, up to which the
+/// caller knows a document.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Known {
     revision: u64,
     last_comment: u64,
+    last_approval: u64,
 }
 
 impl Known {
@@ -225,6 +255,7 @@ impl Known {
         Self {
             revision: self.revision.max(other.revision),
             last_comment: self.last_comment.max(other.last_comment),
+            last_approval: self.last_approval.max(other.last_approval),
         }
     }
 }
@@ -234,22 +265,34 @@ impl Known {
 struct Sent {
     revision: Option<u64>,
     last_comment: Option<u64>,
+    last_approval: Option<u64>,
 }
 
 impl Sent {
     /// Adds the numbers of `position`, of a document that stands at `now`.
     /// Returns whether it can be right: one ahead of `now` counts as `now`.
     fn add(&mut self, position: &Position, now: Known) -> bool {
-        let latest = (Some(now.revision), Some(now.last_comment));
-        let ahead = position.revision > latest.0 || position.last_comment > latest.1;
-        let (revision, last_comment) = if ahead {
+        let latest = Self {
+            revision: Some(now.revision),
+            last_comment: Some(now.last_comment),
+            last_approval: Some(now.last_approval),
+        };
+        let ahead = position.revision > latest.revision
+            || position.last_comment > latest.last_comment
+            || position.last_approval > latest.last_approval;
+        let sent = if ahead {
             latest
         } else {
-            (position.revision, position.last_comment)
+            Self {
+                revision: position.revision,
+                last_comment: position.last_comment,
+                last_approval: position.last_approval,
+            }
         };
         let earliest = |known: Option<u64>, sent| known.into_iter().chain(sent).min();
-        self.revision = earliest(self.revision, revision);
-        self.last_comment = earliest(self.last_comment, last_comment);
+        self.revision = earliest(self.revision, sent.revision);
+        self.last_comment = earliest(self.last_comment, sent.last_comment);
+        self.last_approval = earliest(self.last_approval, sent.last_approval);
         !ahead
     }
 }
@@ -286,6 +329,11 @@ impl Said {
                 self.itself.last_comment,
                 self.as_review.last_comment,
                 now.last_comment,
+            ),
+            last_approval: part(
+                self.itself.last_approval,
+                self.as_review.last_approval,
+                now.last_approval,
             ),
         }
     }
@@ -422,7 +470,7 @@ impl Store {
         if !placed {
             note_ahead(&row.id);
         }
-        let numbered = followed.at.revision.is_some() || followed.at.last_comment.is_some();
+        let numbered = followed.at != Position::unknown(followed.at.document_id.clone());
         let tells_new = placed && numbered;
 
         let named = db::documents_naming(&self.conn, &row, REVIEWS, MAX_FOLLOWED_REVIEWS)?;
@@ -497,10 +545,11 @@ impl Store {
         let Some(floor) = floor else {
             return Ok(known);
         };
-        let (revision, last_comment) = db::last_before(&self.conn, &row.id, floor)?;
+        let (revision, last_comment, last_approval) = db::last_before(&self.conn, &row.id, floor)?;
         let old = Known {
             revision,
             last_comment,
+            last_approval,
         };
         let later = known.or_later(old);
         answer.passed_over |= later != known;
@@ -512,6 +561,7 @@ impl Store {
         Ok(Known {
             revision: row.revision,
             last_comment: db::last_comment_seq(&self.conn, &row.id)?,
+            last_approval: db::last_approval_seq(&self.conn, &row.id)?,
         })
     }
 
@@ -533,7 +583,12 @@ impl Store {
         } else {
             (Vec::new(), false)
         };
-        if revisions.is_empty() && comments.is_empty() {
+        let (approvals, more_approvals) = if known.last_approval < now.last_approval {
+            self.new_approvals(row, known.last_approval)?
+        } else {
+            (Vec::new(), false)
+        };
+        if revisions.is_empty() && comments.is_empty() && approvals.is_empty() {
             return Ok(None);
         }
         let archived = row.archived_at.is_some();
@@ -552,6 +607,8 @@ impl Store {
             more_revisions,
             comments,
             more_comments,
+            approvals,
+            more_approvals,
             status,
             attention,
         }))
@@ -615,6 +672,40 @@ impl Store {
             })
             .collect();
         Ok((comments, more))
+    }
+
+    /// The approvals and withdrawals of `row` numbered above `known`,
+    /// oldest first, and whether older ones were left out. A withdrawal
+    /// names the file and the revision of the approval it ends.
+    fn new_approvals(
+        &self,
+        row: &DocumentRow,
+        known: u64,
+    ) -> Result<(Vec<NewApprovalMade>, bool), Error> {
+        let records = db::document_approvals(&self.conn, &row.id)?;
+        let new = |record: &&db::ApprovalRow| record.number > known;
+        let count = records.iter().filter(new).count();
+        let older = count.saturating_sub(MAX_LISTED_CHANGES);
+        let approvals = records
+            .iter()
+            .filter(new)
+            .skip(older)
+            .map(|record| {
+                let ended = |number| records.iter().find(|r| r.number == number);
+                let approved = record.withdraws.and_then(ended).unwrap_or(record);
+                NewApprovalMade {
+                    number: record.number,
+                    kind: record.kind(),
+                    withdraws: record.withdraws,
+                    file: approved.file.clone(),
+                    revision: approved.revision,
+                    author: record.author.clone(),
+                    client: record.client.clone(),
+                    at: record.created_at.clone(),
+                }
+            })
+            .collect();
+        Ok((approvals, older > 0))
     }
 
     /// Whether `comment` resolved its document's flag. One whose file does

@@ -18,12 +18,11 @@ use super::{Chrome, Section};
 use crate::db::Sort;
 use crate::document::links::without_html_comments;
 use crate::store::{
-    DocumentInfo, ListRequest, MAX_LIST_LIMIT, MAX_SEARCH_LIMIT, STARRED, SearchRequest, Store,
+    DocumentInfo, ListRequest, MAX_LIST_LIMIT, MAX_SEARCH_LIMIT, STARRED, SearchHit, SearchRequest,
+    Store,
 };
 use crate::web::key_names::{Author, KeyNames};
-
-/// The longest `attention` reason a card shows, in characters.
-const REASON_CHARS: usize = 80;
+use crate::web::reasons::{Reasons, cut};
 
 /// The most opening text a preview shows, in characters.
 const PREVIEW_CHARS: usize = 700;
@@ -50,7 +49,7 @@ struct Preview {
     updated: String,
     /// Who wrote the latest revision, with a renamed key's current name.
     updated_by: Author,
-    attention: Option<String>,
+    attention: Option<Reasons>,
     paragraphs: Vec<String>,
     cut: bool,
 }
@@ -201,8 +200,8 @@ struct Card {
     updated: String,
     /// Who wrote the latest revision, with a renamed key's current name.
     updated_by: Author,
-    /// The `attention` reason, when the card is lit.
-    attention: Option<String>,
+    /// Why the card is lit, when it is.
+    attention: Option<Reasons>,
     /// For a plan being built (approved, or in progress under the 0.7.1
     /// workflow), its state and current step; for a built plan in
     /// review, its finished state (JD-128 D-16).
@@ -390,7 +389,10 @@ pub(crate) fn preview(
     if !session.view.covers(&fetched.document.project) {
         return Ok(render(StatusCode::OK, &OutsidePreview));
     }
-    let attention = attention_reason(&fetched.markdown);
+    let requests = store
+        .approval_requests(&fetched.document.id)
+        .map_err(|e| WebError::from_store(&e))?;
+    let attention = Reasons::of(attention_reason(&fetched.markdown), &requests);
     let names = KeyNames::load(store, state.options.current_key_names)
         .map_err(|e| WebError::from_store(&e))?;
     let d = fetched.document;
@@ -715,7 +717,7 @@ fn sort_cards(cards: &mut [Card], view: &View) {
 
 fn card(
     d: DocumentInfo,
-    attention: Option<String>,
+    attention: Option<Reasons>,
     building: Option<Building>,
     starred: bool,
     comments: u64,
@@ -766,7 +768,23 @@ fn matching_all(
     doc_type: Option<&str>,
     filters: &Map<String, Value>,
 ) -> Result<Vec<String>, WebError> {
-    let mut ids = Vec::new();
+    let files = matching_files(store, projects, doc_type, filters)?;
+    Ok(files
+        .into_iter()
+        .filter(|hit| hit.file.is_none())
+        .map(|hit| hit.document.id)
+        .collect())
+}
+
+/// Every file of the live documents in `projects` that matches `filters`,
+/// main files and others.
+fn matching_files(
+    store: &Store,
+    projects: &[String],
+    doc_type: Option<&str>,
+    filters: &Map<String, Value>,
+) -> Result<Vec<SearchHit>, WebError> {
+    let mut hits = Vec::new();
     let mut start = 1;
     loop {
         let found = store
@@ -782,24 +800,17 @@ fn matching_all(
                 document_id: None,
             })
             .map_err(|e| WebError::from_store(&e))?;
-        ids.extend(
-            found
-                .items
-                .into_iter()
-                .filter(|h| h.file.is_none())
-                .map(|h| h.document.id),
-        );
+        hits.extend(found.items);
         match found.next_start {
             Some(next) => start = next,
-            None => return Ok(ids),
+            None => return Ok(hits),
         }
     }
 }
 
 /// The live documents of `projects` that need attention, as the Board
-/// lights them: a non-empty `attention` text on the main file, cut to
-/// [`REASON_CHARS`], and a status not in `closed`. Oldest last update
-/// first: the longest waiting (JD-88 AMD01-REQ-04). The Overview's panel
+/// lights them ([`attention`]), with a status not in `closed`. Oldest last
+/// update first: the longest waiting (JD-88 AMD01-REQ-04). The Overview's panel
 /// reads it.
 /// The Board address that shows every document counted as needing
 /// attention in `project` (or in every project shown): Only needing
@@ -825,7 +836,7 @@ pub(crate) fn needing_attention(
     store: &Store,
     projects: &[String],
     closed: &[String],
-) -> Result<Vec<(DocumentInfo, String)>, WebError> {
+) -> Result<Vec<(DocumentInfo, Reasons)>, WebError> {
     let mut lit = Vec::new();
     for (id, reason) in attention(store, projects)? {
         let Ok(info) = store.document_info(&id) else {
@@ -839,21 +850,42 @@ pub(crate) fn needing_attention(
     Ok(lit)
 }
 
-/// Documents whose main file has a non-empty `attention` text, with the
-/// text cut to [`REASON_CHARS`].
-fn attention(store: &Store, projects: &[String]) -> Result<HashMap<String, String>, WebError> {
+/// Documents whose main file has a non-empty `attention` text, or any file
+/// of which asks for an approval (JD-173 REQ-01), with why.
+fn attention(store: &Store, projects: &[String]) -> Result<HashMap<String, Reasons>, WebError> {
     // No projects is none, never every project (a search with no project
     // searches them all).
     if projects.is_empty() {
         return Ok(HashMap::new());
     }
-    let mut lit = HashMap::new();
+    let mut flags = HashMap::new();
     for id in matching(store, projects, None, "attention", json!({"exists": true}))? {
         let Ok(fetched) = store.get(&id, None) else {
             continue;
         };
         if let Some(reason) = attention_reason(&fetched.markdown) {
-            lit.insert(id, reason);
+            flags.insert(id, reason);
+        }
+    }
+    let mut asks = Map::new();
+    asks.insert("approval_requested".to_owned(), json!({"exists": true}));
+    let mut lit = HashMap::new();
+    for hit in matching_files(store, projects, None, &asks)? {
+        let id = hit.document.id;
+        // Once a document, however many of its files ask.
+        if lit.contains_key(&id) {
+            continue;
+        }
+        let Ok(requests) = store.approval_requests(&id) else {
+            continue;
+        };
+        if let Some(reasons) = Reasons::of(flags.remove(&id), &requests) {
+            lit.insert(id, reasons);
+        }
+    }
+    for (id, flag) in flags {
+        if let Some(reasons) = Reasons::of(Some(flag), &[]) {
+            lit.insert(id, reasons);
         }
     }
     Ok(lit)
@@ -1019,12 +1051,12 @@ fn split_front_matter(markdown: &str) -> (Option<Value>, &str) {
 }
 
 /// The `attention` value of a file when it is a non-empty string, cut to
-/// [`REASON_CHARS`] characters.
+/// the Board's length.
 fn attention_reason(markdown: &str) -> Option<String> {
     let (front, _) = split_front_matter(markdown);
     let front = front?;
-    let text = front.get("attention")?.as_str()?.trim();
-    (!text.is_empty()).then(|| text.chars().take(REASON_CHARS).collect())
+    let text = cut(front.get("attention")?.as_str()?);
+    (!text.is_empty()).then_some(text)
 }
 
 #[cfg(test)]
@@ -1115,7 +1147,7 @@ mod tests {
         let long = "x".repeat(100);
         assert_eq!(
             attention_reason(&file(&format!("attention: {long}"))).map(|r| r.chars().count()),
-            Some(REASON_CHARS)
+            Some(crate::web::reasons::REASON_CHARS)
         );
         assert_eq!(attention_reason("no front matter"), None);
     }

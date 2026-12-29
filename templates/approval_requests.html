@@ -1,0 +1,3 @@
+{% for request in outstanding.requests %}
+<div class="notice attention-notice approval-notice"><p><strong>Approval requested{% if let Some((name, page)) = request.file %} for <a href="{{ page }}">{{ name }}</a>{% endif %}:</strong> {{ request.text }}</p>{% if let Some(href) = request.answer %}<p><a href="{{ href }}">{{ outstanding.label }}{% if let Some((name, _)) = request.file %}<span class="visually-hidden"> on {{ name }}</span>{% endif %}</a></p>{% endif %}</div>
+{% endfor %}

@@ -21,6 +21,8 @@ pub struct LinkTarget {
     pub revision: Option<u64>,
     /// The comment, as `JD-89-12`.
     pub comment: Option<String>,
+    /// The approval record, as `JD-89-A3` (JD-173 AMD01-REQ-12).
+    pub approval: Option<String>,
     /// Why the link names nothing; `None` when it names something.
     pub missing: Option<String>,
 }
@@ -77,6 +79,7 @@ impl Store {
             QuickTarget::Document => {}
             QuickTarget::Revision(n) => target.revision = Some(*n),
             QuickTarget::Comment(n) => target.comment = Some(format!("{id}-{n}")),
+            QuickTarget::Approval(n) => target.approval = Some(format!("{id}-A{n}")),
             QuickTarget::File { revision, path } => {
                 target.revision = *revision;
                 target.file = Some(path.clone());
@@ -99,6 +102,10 @@ impl Store {
             && self.find_comment(id, n)?.is_none()
         {
             target.missing = Some(format!("{id} has no comment {n}"));
+        } else if let QuickTarget::Approval(n) = link.target
+            && self.find_approval(id, n)?.is_none()
+        {
+            target.missing = Some(format!("{id} has no approval A{n}"));
         } else if let QuickTarget::File { revision, path } = &link.target {
             match self.named_file(id, *revision, path)? {
                 Ok(file) => target.file = file,
@@ -151,8 +158,8 @@ impl Store {
 
     /// The files and comments each quick link of `query` finds or leaves
     /// out: those that link to its document, or to its file. A link's
-    /// revision, comment or heading is not in the links table, so it is
-    /// not looked at.
+    /// revision, comment, approval or heading is not in the links table, so
+    /// it is not looked at.
     pub(super) fn link_filters(
         &self,
         query: &Query,

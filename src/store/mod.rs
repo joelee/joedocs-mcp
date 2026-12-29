@@ -20,10 +20,14 @@
 
 mod admin_files;
 mod admin_tokens;
+mod approval_replay;
+mod approvals;
+mod approving;
 mod archive;
 mod attention;
 mod audit;
 mod backup;
+mod beside;
 mod changes;
 mod check;
 mod comment_changes;
@@ -36,6 +40,7 @@ mod editing;
 mod file_changes;
 mod files;
 mod folders;
+mod identity;
 mod index_file;
 mod journal;
 mod key_files;
@@ -57,6 +62,7 @@ mod search;
 mod search_links;
 mod settings;
 mod sign_in;
+mod stated;
 mod suggest;
 mod summary;
 mod text_filters;
@@ -75,14 +81,19 @@ pub use admin_files::{MoveOptions, MovedFile};
 pub use admin_tokens::{
     AdminRefusal, CreatedAdminToken, LOCK_SECONDS, MAX_FAILED_LOGINS, OpenedSession, WebSession,
 };
+pub use approvals::{
+    APPROVAL_KEYS, APPROVALS_DIR, APPROVALS_PATTERN, Approval, ApprovalId, ApprovalPage,
+    ApprovalsRequest, ApprovedText, InvalidApprovalId,
+};
+pub use approving::{AnsweredRequest, ApprovalRequested, ApprovedRequest, RequestShown};
 pub use archive::ArchivedInfo;
 pub use attention::{AttentionShown, ResolvedAttention};
 pub use audit::{AuditPage, AuditRequest, MAX_AUDIT_LIMIT};
 pub use backup::Snapshot;
 pub use changes::{
     AttentionChange, Changes, DocumentChange, Followed, MAX_CHECKED_DOCUMENTS,
-    MAX_FOLLOWED_REVIEWS, MAX_LISTED_CHANGES, NewCommentMade, NewRevision, Position, Standing,
-    Stands, StatusChange,
+    MAX_FOLLOWED_REVIEWS, MAX_LISTED_CHANGES, NewApprovalMade, NewCommentMade, NewRevision,
+    Position, Standing, Stands, StatusChange,
 };
 pub use check::CheckReport;
 pub use comment_changes::{EditedComment, RemovedComment, RestoredComment};
@@ -93,8 +104,8 @@ pub use comments::{
 };
 pub use convert_all::{ConversionPreview, ConvertedAll, ConvertedDocument};
 pub use documents::{
-    Archived, Changed, DocumentInfo, Fetched, ListAcross, ListRequest, Listing, MAX_LIST_LIMIT,
-    NewDocument, RevisionInfo, Update,
+    Archived, Changed, DocumentInfo, Fetched, FrontMatterChange, ListAcross, ListRequest, Listing,
+    MAX_LIST_LIMIT, NewDocument, RevisionInfo, Update,
 };
 pub use editing::{MAX_EDITS, Replacement};
 pub use file_changes::{FileWrite, WriteFiles, WrittenFile, WrittenFiles};
@@ -185,6 +196,9 @@ pub enum Error {
     /// No comment has this ID (JD-137 D-07).
     #[error("comment {0} does not exist")]
     CommentNotFound(String),
+    /// No approval has this ID (JD-173 D-15).
+    #[error("approval {0} does not exist")]
+    ApprovalNotFound(String),
     /// The comment is removed (JD-137 D-06): refused as `archived`.
     #[error("comment {0} is removed; an administrator can restore it")]
     CommentRemoved(String),
@@ -241,6 +255,23 @@ pub enum Error {
         /// The flag's text now, if there is one.
         now: Option<String>,
     },
+    /// What a person was about to approve, or to answer, is not what the
+    /// page showed them (JD-173 D-12): the file or its request changed.
+    #[error(
+        "document {id}: {} is at revision {revision} and {}; read it again",
+        .file.as_deref().map_or_else(|| "its main file".to_owned(), |file| format!("file {file}")),
+        .now.as_ref().map_or_else(|| "asks for no approval".to_owned(), |text| format!("asks \"{text}\""))
+    )]
+    RequestChanged {
+        /// Document ID.
+        id: String,
+        /// The file, when it is not the main file.
+        file: Option<String>,
+        /// The revision that last changed the file.
+        revision: u64,
+        /// What it asks now, if anything.
+        now: Option<String>,
+    },
     /// A project's files changed since the client read them.
     #[error(
         "project {project} is at revision {current}, not {expected}; read it again with get_project and reapply the change"
@@ -294,7 +325,7 @@ pub enum Error {
     },
     /// The file on disk is not the one the store last wrote.
     #[error(
-        "document {id}: {path} was changed or removed outside JoeDocs, so it will not be overwritten"
+        "document {id}: {path} was changed, added or removed outside JoeDocs, so it will not be overwritten"
     )]
     Integrity {
         /// Document ID.
@@ -409,10 +440,12 @@ impl Error {
                 | Self::CommentDenied(_)
                 | Self::RoleRequired(_)
                 | Self::CommentNotFound(_)
+                | Self::ApprovalNotFound(_)
                 | Self::CommentRemoved(_)
                 | Self::KeyNameRetired(_)
                 | Self::Conflict { .. }
                 | Self::AttentionChanged { .. }
+                | Self::RequestChanged { .. }
                 | Self::ProjectConflict { .. }
                 | Self::KeyFileConflict { .. }
                 | Self::FrontMatterKey { .. }
@@ -513,6 +546,9 @@ pub struct Settings {
     /// How long a session lasts unused, in hours
     /// (`admin.auth_session_idle_expiry`, JD-148 D-06).
     pub session_idle_hours: u32,
+    /// Whether approving and withdrawing in the web interface need an
+    /// authenticator code (`approvals.require_totp`, JD-173 D-21).
+    pub approvals_require_totp: bool,
 }
 
 impl Settings {
@@ -529,6 +565,7 @@ impl Settings {
             front_matter_keys: config.documents.front_matter_keys,
             status_workflow: config.status_workflow.clone(),
             session_idle_hours: config.admin.auth_session_idle_expiry,
+            approvals_require_totp: config.approvals.require_totp,
         }
     }
 }

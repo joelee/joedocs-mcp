@@ -6,6 +6,8 @@
 use std::path::Path;
 use std::sync::Arc;
 
+#[path = "mcp/approvals.rs"]
+mod approvals;
 mod common;
 #[path = "mcp/events.rs"]
 mod events;
@@ -171,6 +173,7 @@ async fn tools_are_listed_with_schemas_and_hints() {
             "get_document_history",
             "get_project",
             "get_skill",
+            "list_approvals",
             "list_comments",
             "list_document_files",
             "list_documents",
@@ -188,7 +191,7 @@ async fn tools_are_listed_with_schemas_and_hints() {
             "write_document_files",
         ]
     );
-    assert_eq!(names.len(), 28);
+    assert_eq!(names.len(), 29);
     assert!(
         names
             .iter()
@@ -209,6 +212,7 @@ async fn tools_are_listed_with_schemas_and_hints() {
             "get_document_history",
             "get_project",
             "get_skill",
+            "list_approvals",
             "list_comments",
             "list_document_files",
             "list_documents",
@@ -985,6 +989,50 @@ async fn file_history_and_diffs_round_trip() {
     server.stop().await.unwrap();
 }
 
+/// JD-174 R2-MED-03: a file is compared by its name at `to`. By one it has
+/// no longer it is `not_found`, never `internal`.
+#[tokio::test]
+async fn a_diff_by_a_files_old_name_is_not_found() -> TestResult<()> {
+    let server = start().await?;
+    let client = server.client(&server.writer).await?;
+    let new = json!({"project": "joedocs", "title": "Roadmap", "content": "x\n"});
+    ok(&client, "new_document", new).await?;
+    for (tool, mut args) in [
+        ("new_document_file", json!({"file": "a", "content": "a\n"})),
+        (
+            "append_to_document",
+            json!({"file": "a", "content": "more"}),
+        ),
+        ("rename_document", json!({"file": "a", "new_file": "b"})),
+    ] {
+        args["document_id"] = json!("JD-1");
+        ok(&client, tool, args).await?;
+    }
+    for args in [
+        json!({"document_id": "JD-1", "file": "a", "from": 2}),
+        json!({"document_id": "JD-1", "file": "a", "from": 2, "to": 4}),
+        json!({"document_id": "JD-1", "file": "b", "from": 4, "to": 3}),
+    ] {
+        let refused = error(&client, "diff_document", args.clone()).await?;
+        assert_eq!(refused["code"], "not_found", "{args}: {refused}");
+        assert_eq!(refused["file"], args["file"], "{args}: {refused}");
+    }
+    // By its name at `to` it is followed, forwards too.
+    for (args, line) in [
+        (json!({"file": "a", "from": 2, "to": 3}), "+more"),
+        (json!({"file": "b", "from": 2}), "+more"),
+        (json!({"file": "a", "from": 4, "to": 2}), "-more"),
+    ] {
+        let mut args = args;
+        args["document_id"] = json!("JD-1");
+        let diff = ok(&client, "diff_document", args).await?;
+        let text = diff["diff"].as_str().ok_or("no diff")?;
+        assert!(text.contains(line), "{diff}");
+    }
+    client.cancel().await?;
+    server.stop().await
+}
+
 /// The refusals of the file round trip, on JD-1 at revision 8 with file
 /// `a` last changed at revision 6.
 async fn file_refusals(client: &Client) -> TestResult<()> {
@@ -1236,6 +1284,16 @@ async fn search_respects_grants(writer: &Client, reader: &Client) -> TestResult<
         (
             "((SC-99))",
             json!({"document_id": "SC-99", "missing": "No document SC-99"}),
+        ),
+        (
+            "((JD-1-A1))",
+            json!({"document_id": "JD-1", "approval": "JD-1-A1",
+                "missing": "JD-1 has no approval A1"}),
+        ),
+        (
+            "((SC-1-A1))",
+            json!({"document_id": "SC-1", "approval": "SC-1-A1",
+                "missing": "No document SC-1"}),
         ),
     ] {
         let found = ok(
@@ -4320,7 +4378,8 @@ async fn check_for_changes_says_what_changed_and_no_text() {
         start,
         json!({
             "changes": [],
-            "documents": [{"document_id": "JD-1", "revision": 1, "last_comment": 0}],
+            "documents": [{"document_id": "JD-1", "revision": 1, "last_comment": 0,
+                           "last_approval": 0}],
         })
     );
     assert_eq!(check_again(&viewer, &start).await.unwrap(), start);
@@ -4353,8 +4412,7 @@ async fn check_for_changes_says_what_changed_and_no_text() {
     ok(
         &writer,
         "new_document",
-        json!({"project": "joedocs", "type": "reviews", "title": "Review TITLE-TEXT",
-               "content": "BODY-TEXT",
+        json!({"project": "joedocs", "type": "reviews", "title": "Review TITLE-TEXT", "content": "BODY-TEXT",
                "front_matter": {"related_plans": ["JD-1"], "reviewer_model": "unknown"}}),
     )
     .await
@@ -4392,8 +4450,9 @@ async fn check_for_changes_says_what_changed_and_no_text() {
                 },
             ],
             "documents": [
-                {"document_id": "JD-1", "revision": 3, "last_comment": 2,
-                 "reviews": [{"document_id": "JD-2", "revision": 1, "last_comment": 0}]},
+                {"document_id": "JD-1", "revision": 3, "last_comment": 2, "last_approval": 0,
+                 "reviews": [{"document_id": "JD-2", "revision": 1, "last_comment": 0,
+                              "last_approval": 0}]},
             ],
         })
     );

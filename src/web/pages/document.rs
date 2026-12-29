@@ -13,7 +13,8 @@ use serde_json::Value;
 
 use super::super::assets::{self, Urls};
 use super::super::link_map::{self, LinkMap};
-use super::super::markdown::{self, CommentState, Heading, QuickDocument, Resolver, Target};
+use super::super::markdown::{self, ApprovalRecord, CommentState, QuickDocument, Resolver, Target};
+use super::super::on_this_page::{Listed, listed};
 use super::super::plantuml::Diagrams;
 use super::super::quick_links::QuickLinks;
 use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
@@ -138,6 +139,20 @@ impl Resolver for StoreResolver<'_> {
         }
     }
 
+    fn approval(&self, id: &str, number: u64) -> Option<ApprovalRecord> {
+        if !self.sees(id) {
+            return None;
+        }
+        let (record, withdrawn) = self.store.find_approval(id, number).ok()??;
+        Some(match record.withdraws {
+            Some(of) => ApprovalRecord::Withdrawal { of },
+            None => ApprovalRecord::Approval {
+                file: record.file,
+                withdrawn,
+            },
+        })
+    }
+
     fn files(&self, id: &str, revision: Option<u64>) -> store::LinkFiles {
         if !self.sees(id) {
             return store::LinkFiles::default();
@@ -223,7 +238,7 @@ struct DocumentPage<'a> {
     files: Vec<FileItem>,
     revisions: Vec<Link>,
     older: bool,
-    headings: Vec<Heading>,
+    headings: Vec<Listed>,
     rendered_href: String,
     source_href: String,
     latest_href: String,
@@ -249,6 +264,22 @@ struct DocumentPage<'a> {
     link_map: Option<LinkMap>,
     /// The Comments tab, unless the comments cannot be read (JD-137).
     comments_tab: Option<super::comments::CommentsTab>,
+    /// The Approvals tab, unless the approvals cannot be read (JD-173).
+    approvals_tab: Option<super::approvals::ApprovalsTab>,
+    /// What the document asks (JD-173 REQ-01), on the latest revision: on
+    /// the main page every file's request, on a file's page its own.
+    outstanding: super::approvals::Outstanding,
+}
+
+impl DocumentPage<'_> {
+    /// The approval page the button beside Actions opens, the first
+    /// request's, and which file that is on.
+    fn answer(&self) -> Option<(&str, &str)> {
+        let first = self.outstanding.requests.first()?;
+        let shown = first.file.as_ref().map(|(name, _)| name.as_str());
+        let on = shown.or(self.file).unwrap_or("the main file");
+        Some((first.answer.as_deref()?, on))
+    }
 }
 
 /// The Actions menu of the page shown.
@@ -595,7 +626,7 @@ pub(crate) fn view(
         files: file_tree(&document.id, &files, file, pinned),
         revisions: revision_links(&document.id, file, source, latest, shown_version),
         older: latest > PICKER_REVISIONS,
-        headings: rendered.headings,
+        headings: listed(rendered.headings, state.options.toc_depth),
         rendered_href: href(&document.id, file, pinned, false),
         source_href: href(&document.id, file, pinned, true),
         latest_href: href(&document.id, file, None, source),
@@ -626,6 +657,8 @@ pub(crate) fn view(
         star: star_toggle(store, session, &document.id, file),
         link_map,
         comments_tab: super::comments::tab(store, &document.id),
+        approvals_tab: super::approvals::tab(store, &document.id),
+        outstanding: super::approvals::outstanding(store, session, document, file, pinned),
         fetched: &fetched,
     };
     let needs_pele = page.needs_pele;

@@ -51,6 +51,15 @@ mod file_provenance;
 #[path = "comments_tests.rs"]
 mod comments;
 
+#[path = "approvals_tests.rs"]
+mod approvals;
+
+#[path = "approving_tests.rs"]
+mod approving;
+
+#[path = "stated_tests.rs"]
+mod stated;
+
 #[path = "comment_integrity_tests.rs"]
 mod comment_integrity;
 
@@ -574,7 +583,7 @@ fn files_edited_behind_the_stores_back_are_not_overwritten() {
         .unwrap_err();
     assert_eq!(
         err.to_string(),
-        "document JD-1: joedocs/plans/Plan.md was changed or removed outside JoeDocs, so it will not be overwritten"
+        "document JD-1: joedocs/plans/Plan.md was changed, added or removed outside JoeDocs, so it will not be overwritten"
     );
     assert!(!err.is_user_error());
     assert_eq!(fs::read_to_string(&file).unwrap(), "edited in place\n");

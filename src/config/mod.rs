@@ -50,6 +50,8 @@ pub struct Config {
     pub skills: SkillsConfig,
     /// The MCP Events extension (`[events]`, JD-164).
     pub events: EventsConfig,
+    /// Approvals in the web interface (`[approvals]`, JD-173).
+    pub approvals: ApprovalsConfig,
     /// The status workflow (`[status_workflow]`, JD-128).
     pub status_workflow: StatusWorkflowConfig,
 }
@@ -434,6 +436,9 @@ pub struct AdminConfig {
     /// quotes stop there, while tables, code and diagrams use the page's
     /// whole width. 0 turns the cap off.
     pub web_text_width: u32,
+    /// How many heading levels "On this page" lists beside a document or a
+    /// skill (1 to 6, 0.7.9): 3 lists levels 1 to 3.
+    pub web_toc_depth: u32,
     /// The web interface's light theme when a user has not chosen one
     /// (0.6.6): `joedocs`, a bundled light theme, or one from the themes
     /// directory.
@@ -477,6 +482,7 @@ impl Default for AdminConfig {
             board_refresh_ms: 1000,
             board_preview_ms: 2000,
             web_text_width: 100,
+            web_toc_depth: 3,
             web_theme_light: "joedocs".to_owned(),
             web_theme_dark: "joedocs".to_owned(),
             web_themes_dir: PathBuf::new(),
@@ -534,6 +540,21 @@ pub struct EventsConfig {
 impl Default for EventsConfig {
     fn default() -> Self {
         Self { extension: true }
+    }
+}
+
+/// Approvals in the web interface (`[approvals]`, JD-173 D-21).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ApprovalsConfig {
+    /// Whether approving a document, and withdrawing an approval, need a
+    /// fresh code from the user's authenticator.
+    pub require_totp: bool,
+}
+
+impl Default for ApprovalsConfig {
+    fn default() -> Self {
+        Self { require_totp: true }
     }
 }
 

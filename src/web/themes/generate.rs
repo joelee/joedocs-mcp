@@ -698,6 +698,53 @@ pub(crate) mod tests {
         }
     }
 
+    /// The orange of a request for approval, light then dark, from `app.css`.
+    fn request() -> (Rgb, Rgb) {
+        let css = include_str!("../assets/app.css");
+        let line = css.lines().find(|line| line.starts_with("  --request:"));
+        let line = line.expect("app.css has no --request");
+        let hexes: Vec<Rgb> = line
+            .match_indices('#')
+            .filter_map(|(i, _)| line.get(i..i + 7).and_then(Rgb::parse))
+            .collect();
+        assert_eq!(hexes.len(), 2, "{line}");
+        (hexes[0], hexes[1])
+    }
+
+    /// JD-173 AMD01-D-08: one orange for every theme, seen on the page and
+    /// on a card, and told from the flag's yellow and the errors' red. Its
+    /// notice's ground keeps the text and the links readable.
+    #[test]
+    fn the_orange_of_a_request_stands_out_in_every_theme() {
+        let (light, dark) = joedocs();
+        let mut themes = vec![("joedocs light", light), ("joedocs dark", dark)];
+        themes.extend(BUNDLED.iter().map(|b| (b.name, tokens_of(b.name))));
+        assert_eq!(themes.len(), 12);
+        let (on_light, on_dark) = request();
+        for (name, tokens) in &themes {
+            let is_light = tokens.get(T::Bg).luminance() > tokens.get(T::Text).luminance();
+            let orange = if is_light { on_light } else { on_dark };
+            for ground in [T::Bg, T::Surface] {
+                let ratio = contrast(orange, tokens.get(ground));
+                assert!(ratio >= EDGE, "{name}: {ratio:.2}:1 on --{}", ground.name());
+            }
+            for other in [T::Warn, T::Bad] {
+                let distance = delta_e_2000(lab(orange), lab(tokens.get(other)));
+                let other = other.name();
+                assert!(distance >= 15.0, "{name}: {distance:.1} from --{other}");
+            }
+            // `.approval-notice` mixes 8% into the card's colour.
+            let ground = mix(tokens.get(T::Surface), orange, 0.08);
+            for words in [T::Text, T::Accent] {
+                let ratio = contrast(tokens.get(words), ground);
+                let words = words.name();
+                assert!(ratio >= TEXT, "{name}: --{words} is {ratio:.2}:1 on it");
+            }
+        }
+        let css = include_str!("../assets/app.css");
+        assert!(css.contains("color-mix(in srgb, var(--request) 8%, var(--surface))"));
+    }
+
     #[test]
     fn refuses_a_palette_whose_own_text_fails() {
         // #808080 on #1a1a1a is 4.41:1.

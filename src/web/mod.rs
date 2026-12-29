@@ -66,6 +66,12 @@
 //! | `POST /admin/documents/{id}/comments/{n}` | `admin:comments.edit` |
 //! | `POST /admin/documents/{id}/comments/{n}/remove` | `admin:comments.remove` |
 //! | `POST /admin/documents/{id}/comments/{n}/restore` | `admin:comments.restore` |
+//! | `GET /admin/documents/{id}/approvals` | `admin:web.approvals` |
+//! | `GET /admin/documents/{id}/approvals/new` | `admin:web.approval_page` |
+//! | `POST /admin/documents/{id}/approvals` | `admin:approvals.approve` |
+//! | `POST /admin/documents/{id}/approvals/feedback` | `admin:approvals.feedback` |
+//! | `GET /admin/documents/{id}/approvals/{n}/withdraw` | `admin:web.withdraw_page` |
+//! | `POST /admin/documents/{id}/approvals/{n}/withdraw` | `admin:approvals.withdraw` |
 //! | `POST /admin/preview` | `admin:web.preview`, only when refused |
 //! | `GET /admin/documents/new` | `admin:web.new_page` |
 //! | `POST /admin/documents` | `admin:documents.create` |
@@ -130,10 +136,12 @@ mod key_names;
 mod link_map;
 pub(crate) mod markdown;
 pub(crate) mod markdown_help;
+mod on_this_page;
 mod pages;
 mod pins;
 pub mod plantuml;
 mod quick_links;
+mod reasons;
 mod session;
 pub mod themes;
 
@@ -172,6 +180,8 @@ pub struct WebOptions {
     /// `admin.web_text_width`: the longest line of a document's text, in
     /// characters; 0 for no cap.
     pub text_width: u32,
+    /// `admin.web_toc_depth`: how many heading levels "On this page" lists.
+    pub toc_depth: u32,
     /// The themes: the built-in and bundled ones, and the themes
     /// directory's when the server loaded it, with the server's defaults.
     pub themes: Arc<themes::Catalogue>,
@@ -482,6 +492,8 @@ pub(crate) enum Route {
     AttentionPage(String),
     /// `POST /admin/documents/{id}/resolve-attention`.
     AttentionResolve(String),
+    /// `/admin/documents/{id}/approvals` and the routes under it (JD-173).
+    Approvals(String, ApprovalsRoute),
     FileMove(String),
     FileRestore(String),
     Maintenance,
@@ -523,6 +535,48 @@ enum Access {
     Setup,
     /// A current web session, and for a `POST` the CSRF token.
     Session,
+}
+
+/// A route under `/admin/documents/{id}/approvals` (JD-173).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ApprovalsRoute {
+    /// `GET`: the tab (REQ-06).
+    Tab,
+    /// `GET .../new?file=<path>`: the page that answers a request.
+    Page,
+    /// `POST`: approves.
+    Approve,
+    /// `POST .../feedback`: answers a request with a comment.
+    Feedback,
+    /// `GET .../{n}/withdraw`.
+    WithdrawPage(u64),
+    /// `POST .../{n}/withdraw`: withdraws approval `n`.
+    Withdraw(u64),
+}
+
+impl ApprovalsRoute {
+    /// What the route needs of the person on the document. Who approved may
+    /// withdraw, whatever their role is now, so the page and the store
+    /// check that: the route itself asks only to read.
+    const fn need(self) -> Capability {
+        match self {
+            Self::Tab | Self::WithdrawPage(_) | Self::Withdraw(_) => Capability::Read,
+            Self::Page | Self::Feedback => Capability::Write,
+            Self::Approve => Capability::ManageProject,
+        }
+    }
+
+    /// The audit log's tool name.
+    const fn operation(self) -> &'static str {
+        match self {
+            Self::Tab => "admin:web.approvals",
+            Self::Page => "admin:web.approval_page",
+            Self::Approve => "admin:approvals.approve",
+            Self::Feedback => "admin:approvals.feedback",
+            Self::WithdrawPage(_) => "admin:web.withdraw_page",
+            Self::Withdraw(_) => "admin:approvals.withdraw",
+        }
+    }
 }
 
 impl Route {
@@ -572,6 +626,9 @@ impl Route {
             }
             (_, ["documents", id, "comments", rest @ ..]) if !id.is_empty() => {
                 Self::comment(get, post, percent_decode(id), rest)
+            }
+            (_, ["documents", id, "approvals", rest @ ..]) if !id.is_empty() => {
+                Self::approval(get, post, percent_decode(id), rest)
             }
             (_, ["documents", id, page]) if get && !id.is_empty() => {
                 Self::document_page(page, percent_decode(id))
@@ -731,6 +788,23 @@ impl Route {
         }
     }
 
+    /// A route under `/admin/documents/{id}/approvals` (JD-173).
+    fn approval(get: bool, post: bool, id: String, rest: &[&str]) -> Self {
+        let route = match rest {
+            [] if get => ApprovalsRoute::Tab,
+            [] if post => ApprovalsRoute::Approve,
+            ["new"] if get => ApprovalsRoute::Page,
+            ["feedback"] if post => ApprovalsRoute::Feedback,
+            [n, "withdraw"] => match n.parse::<u64>() {
+                Ok(n) if get && n > 0 => ApprovalsRoute::WithdrawPage(n),
+                Ok(n) if post && n > 0 => ApprovalsRoute::Withdraw(n),
+                _ => return Self::Unknown,
+            },
+            _ => return Self::Unknown,
+        };
+        Self::Approvals(id, route)
+    }
+
     /// What the route needs of the person (D-01).
     fn need(&self) -> Need {
         use Capability::{Account, Comment, ManageProject, ManageServer, Read, Write};
@@ -793,6 +867,7 @@ impl Route {
             | Self::DocumentStream(_)
             | Self::Comments(_)
             | Self::Star(_) => Need::OnDocument(Read),
+            Self::Approvals(_, route) => Need::OnDocument(route.need()),
             Self::CommentNew(_)
             | Self::CommentEditPage(..)
             | Self::CommentAdd(_)
@@ -865,6 +940,7 @@ impl Route {
             | Self::DocumentStatus(id)
             | Self::AttentionPage(id)
             | Self::AttentionResolve(id)
+            | Self::Approvals(id, _)
             | Self::FileMove(id)
             | Self::FileRestore(id) => Some(id),
             _ => None,
@@ -872,10 +948,15 @@ impl Route {
     }
 
     /// The document the route's audit row names: the one whose attention
-    /// flag is resolved, by a comment and a revision (JD-159 STEP-08).
+    /// flag is resolved, by a comment and a revision (JD-159 STEP-08), or
+    /// whose approval is given, refused or withdrawn (JD-173).
     fn audited_document(&self) -> Option<String> {
         match self {
-            Self::AttentionResolve(id) => id
+            Self::AttentionResolve(id)
+            | Self::Approvals(
+                id,
+                ApprovalsRoute::Approve | ApprovalsRoute::Feedback | ApprovalsRoute::Withdraw(_),
+            ) => id
                 .parse::<crate::document::DocumentId>()
                 .ok()
                 .map(|id| id.to_string()),
@@ -1016,6 +1097,7 @@ impl Route {
             Self::DocumentStatus(_) => "admin:documents.status",
             Self::AttentionPage(_) => "admin:web.resolve_attention_page",
             Self::AttentionResolve(_) => "admin:documents.resolve_attention",
+            Self::Approvals(_, route) => route.operation(),
             Self::FileMove(_) => "admin:document.move_file",
             Self::FileRestore(_) => "admin:document.restore_file",
             Self::Maintenance => "admin:web.maintenance_page",

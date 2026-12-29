@@ -7,6 +7,7 @@
 //! `docs/plan.md` section 10.
 
 mod admin;
+mod approvals;
 mod comments;
 mod documents;
 mod files;
@@ -27,6 +28,10 @@ pub use admin::{
     find_admin_token_by_name, find_session, insert_admin_token, insert_session, list_admin_tokens,
     record_failed_login, record_login, revoke_admin_token, revoke_session, touch_session,
 };
+pub use approvals::{
+    ApprovalAction, ApprovalKind, ApprovalRow, document_approvals, insert_approval,
+    last_approval_seq, set_last_approval_seq,
+};
 pub use comments::{
     CommentRow, document_comments, get_comment, index_comment, insert_comment, last_before,
     last_comment_seq, live_comment_counts, save_comment, set_last_comment_seq, unindex_comment,
@@ -35,7 +40,7 @@ pub use documents::{
     DocumentRow, ListAcrossQuery, ListQuery, RevisionRow, Sort, archived_documents,
     document_counts, find_by_title, find_files, get_document, get_revision, insert_document,
     insert_revision, last_change_at, list_documents, list_documents_across, list_revisions,
-    live_documents, live_documents_in, path_taken, save_document,
+    live_documents, live_documents_in, path_taken, revisions_by_action, save_document,
 };
 pub use files::{
     FileChange, FileRow, RevisionFileRow, count_live_files, file_by_id, files_of, find_live_file,
@@ -47,10 +52,10 @@ pub use keys::{
     reactivate_key, remove_grant, revoke_key, set_grant, set_key_name, set_key_secret, touch_key,
 };
 pub use links::{
-    FieldLink, IncomingTextLink, documents_naming, file_headings, files_quick_linking,
+    FieldLink, IncomingTextLink, documents_naming, file_field, file_headings, files_quick_linking,
     files_wiki_linking, incoming_fields, incoming_text_links, index_comment_links,
-    index_file_links, index_main_links, main_field, outgoing_fields, unindex_comment_links,
-    unindex_file_links, unindex_main_links,
+    index_file_links, index_main_links, key_values, main_field, outgoing_fields,
+    unindex_comment_links, unindex_file_links, unindex_main_links,
 };
 pub use marks::{
     clear_mark, clear_marks_of, count_marked_in, has_mark, marked_among, marked_by, record_latest,
@@ -84,10 +89,10 @@ pub use users::{
     DeviceRow, ThrottleRow, UserRow, UserSecrets, UserSessionRow, clear_totp, confirm_totp,
     devices_of, end_setup, find_device, find_user_by_id, find_user_by_name, find_user_session,
     insert_device, insert_user, insert_user_session, list_users, record_device_failure,
-    record_user_login, rehash_password, renew_device, revoke_all_of, revoke_device, revoke_others,
-    revoke_user_session, set_initial_password, set_password, set_user_disabled, set_user_email,
-    set_user_removed, start_setup, throttle_clear, throttle_failure, throttle_of, throttle_rows,
-    touch_device, touch_user_session, user_secrets,
+    record_totp_step, record_user_login, rehash_password, renew_device, revoke_all_of,
+    revoke_device, revoke_others, revoke_user_session, set_initial_password, set_password,
+    set_user_disabled, set_user_email, set_user_removed, start_setup, throttle_clear,
+    throttle_failure, throttle_of, throttle_rows, touch_device, touch_user_session, user_secrets,
 };
 
 /// Schema migrations, applied in order. The schema version
@@ -111,6 +116,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0016_doc_links.sql"),
     include_str!("migrations/0017_roles.sql"),
     include_str!("migrations/0018_file_created_key.sql"),
+    include_str!("migrations/0019_approvals.sql"),
 ];
 
 /// The schema version this build expects.
@@ -670,7 +676,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 18);
+        assert_eq!(SCHEMA_VERSION, 19);
         assert_eq!(find_key_by_name(&conn, "laptop").unwrap().unwrap().id, "k1");
         assert_eq!(
             find_admin_token_by_name(&conn, "ops").unwrap().unwrap().id,
@@ -880,6 +886,9 @@ mod tests {
         assert_eq!(version, SCHEMA_VERSION);
         assert_eq!(last_comment_seq(&conn, "JD-1").unwrap(), 0);
         assert_eq!(document_comments(&conn, "JD-1").unwrap(), []);
+        // Nor any approval number, since 0.7.9 (JD-173).
+        assert_eq!(last_approval_seq(&conn, "JD-1").unwrap(), 0);
+        assert_eq!(document_approvals(&conn, "JD-1").unwrap(), []);
         let row = get_document(&conn, "JD-1").unwrap().unwrap();
         assert_eq!((row.status.as_str(), row.revision), ("approved", 3));
     }
@@ -915,7 +924,7 @@ mod tests {
         let version: usize = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!((version, SCHEMA_VERSION), (18, 18));
+        assert_eq!((version, SCHEMA_VERSION), (19, 19));
         let files = live_files(&conn, "JD-1").unwrap();
         assert_eq!(files.len(), 1);
         assert_eq!(

@@ -1,0 +1,41 @@
+{% extends "layout.html" %}
+{% block scripts %}{% if needs_pele %}<script src="{{ assets.pele|safe }}" defer></script>{% endif %}{% endblock %}
+{% block content %}
+<div class="page-head doc-head">
+  <p class="crumbs"><a href="/admin/projects/{{ document.project }}">{{ document.project }}</a> / <a href="{{ view_href }}"><code>{{ document.id }}</code></a> / Approvals</p>
+  <h1>{{ document.title }}</h1>
+  <p class="doc-meta"><span>{{ tab.standing }} {% if tab.standing == 1 %}approval stands{% else %}approvals stand{% endif %}</span></p>
+  {% if let Some((message, kind)) = notice %}<p class="notice {{ kind }}" role="status">{{ message }}</p>{% endif %}
+</div>
+
+<nav class="tabs" aria-label="View">
+  <a href="{{ view_href }}">Rendered</a>
+  <a href="{{ source_href }}">Source</a>
+  <a href="{{ history_href }}">History</a>
+  {% if let Some(comments) = comments_tab %}<a href="{{ comments.href }}">Comments ({{ comments.live }})</a>{% endif %}
+  <a href="{{ tab.href }}" aria-current="page">Approvals ({{ tab.standing }})</a>
+</nav>
+
+{% include "approval_requests.html" %}
+{% if approvals.is_empty() %}
+<p class="empty">No approvals yet. An agent asks for one with the front matter key <code>approval_requested</code>.</p>
+{% else %}
+<ol class="comment-list">
+  {% for approval in approvals %}
+  <li>
+  <article class="comment approval {% if approval.by_user %}approval-user{% else %}approval-key{% endif %}" id="a{{ approval.number }}" aria-label="Approval {{ approval.id }}{% if approval.withdrawn.is_some() %}, withdrawn{% endif %}">
+    <p class="comment-head">{% if approval.withdrawn.is_some() %}<span class="badge badge-bad">Withdrawn</span> {% endif %}{% include "approval_head.html" %}</p>
+    {% include "approval_facts.html" %}
+    {% if let Some(end) = approval.withdrawn %}
+    <div class="approval-withdrawn" id="a{{ end.number }}">
+      <p><a href="#a{{ end.number }}" class="comment-id"><code>{{ end.id }}</code></a> <strong>Withdrawn by {{ end.by }}</strong>{% if end.by_code %}, with a code,{% else %}, no code was asked for,{% endif %} <time datetime="{{ end.at }}">{{ end.at }}</time></p>
+      <p>Reason: {{ end.reason }}</p>
+    </div>
+    {% endif %}
+    {% if let Some(href) = approval.withdraw %}<div class="comment-actions"><a href="{{ href }}">Withdraw<span class="visually-hidden"> {{ approval.id }}</span></a></div>{% endif %}
+  </article>
+  </li>
+  {% endfor %}
+</ol>
+{% endif %}
+{% endblock %}

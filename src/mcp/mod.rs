@@ -12,6 +12,7 @@
 //! runtime.
 
 mod admin_api;
+mod approval_tools;
 mod auth;
 mod change_tools;
 mod comment_tools;
@@ -151,6 +152,7 @@ impl ServerOptions {
                     keep_alive: Duration::from_secs(15),
                 },
                 text_width: config.admin.web_text_width,
+                toc_depth: config.admin.web_toc_depth,
                 current_key_names: config.admin.web_current_key_names,
                 editable_types: config.documents.editable_types(),
                 code_highlighting: config.admin.web_code_highlighting,

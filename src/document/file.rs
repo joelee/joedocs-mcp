@@ -14,14 +14,17 @@ pub const MAX_FILE_DEPTH: usize = 4;
 pub const INDEX_STEM: &str = "INDEX";
 
 /// The first character of the names the server keeps for itself in a
-/// document's folder, such as its comments in `~comments/` (0.7.2): no
-/// client may name a file, a folder or a title so.
+/// document's folder, such as its comments in `~comments/` (0.7.2) and its
+/// approvals in `~approvals/` (0.7.9): no client may name a file, a folder
+/// or a title so.
 pub const RESERVED_MARK: char = '~';
 
 /// Why a client may not use a name starting with [`RESERVED_MARK`].
 #[must_use]
 pub fn reserved_message(name: &str) -> String {
-    format!("\"{name}\": names starting with `~` are reserved for JoeDocs (its comments)")
+    format!(
+        "\"{name}\": names starting with `~` are reserved for JoeDocs (its comments and approvals)"
+    )
 }
 
 /// A checked sub-file path, relative to the document folder.

@@ -629,7 +629,7 @@ fn check_pattern(pattern: &str) -> Result<(), KeyFileError> {
     } else {
         fail(format!(
             "file pattern \"{pattern}\" must be a path inside the document's folder, without .md \
-             (names starting with `~` are reserved for JoeDocs, such as its comments)"
+             (names starting with `~` are reserved for JoeDocs, its comments and approvals)"
         ))
     }
 }

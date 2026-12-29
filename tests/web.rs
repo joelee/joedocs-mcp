@@ -16,6 +16,13 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 
+#[path = "web/approvals.rs"]
+mod approvals;
+#[path = "common/codes.rs"]
+mod codes;
+#[path = "web/on_this_page.rs"]
+mod on_this_page;
+
 type TestResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// The Content-Security-Policy every page sends when no `PlantUML` server is
@@ -2782,6 +2789,19 @@ async fn diffs_mark_the_lines_the_command_line_shows() -> TestResult<()> {
         "the store's message: {}",
         missing.body
     );
+    // By the name it had before its rename at revision 4 (JD-174 R2-MED-03).
+    let renamed = server
+        .get(
+            "/admin/documents/JD-3/diff?from=2&to=4&file=items%2Fone",
+            Some(&cookie),
+        )
+        .await?;
+    assert_eq!(renamed.status, 404, "{}", renamed.body);
+    assert!(
+        renamed.body.contains("no file items/one at revision 4"),
+        "{}",
+        renamed.body
+    );
     let no_from = server
         .get("/admin/documents/JD-1/diff", Some(&cookie))
         .await?;
@@ -5416,6 +5436,12 @@ fn shown_secret(body: &str) -> Option<Vec<u8>> {
     let start = body.find("id=\"totp-secret\">")? + "id=\"totp-secret\">".len();
     let end = body[start..].find('<')?;
     joedocs::totp::base32_decode(&body[start..start + end])
+}
+
+/// A code that is wrong for `secret` whichever step the server takes: a
+/// fixed one is right now and then (JD-174 LOW-02).
+fn wrong_code_for(server: &Server, secret: &[u8]) -> String {
+    codes::wrong_code(secret, server.clock.now().as_second())
 }
 
 fn code_for(server: &Server, secret: &[u8]) -> String {
@@ -15776,7 +15802,13 @@ async fn a_quick_link_to_a_hidden_document_in_search_names_nothing() -> TestResu
     let (server, cookie) = start_hidden().await?;
     let token = page_set(&server.get("/admin/search", Some(&cookie)).await?.body)?;
     let set = format!("&set={token}");
-    for link in ["((HW-1))", "((HW-1-1))", "((HW-1r1))", "((HW-1#Zebra))"] {
+    for link in [
+        "((HW-1))",
+        "((HW-1-1))",
+        "((HW-1-A1))",
+        "((HW-1r1))",
+        "((HW-1#Zebra))",
+    ] {
         let none = link.replace("HW-1", "HW-77");
         for (live, more) in [(false, ""), (true, set.as_str())] {
             let hidden = search_for(&server, &cookie, link, more, live).await?;
@@ -21773,6 +21805,23 @@ const ROLE_ACTIONS: &[RoleAction] = &[
     (1, "GET", "/admin/documents/JD-1", &[], 200),
     (1, "GET", "/admin/documents/JD-1/history", &[], 200),
     (1, "GET", "/admin/documents/JD-3/comments", &[], 200),
+    (1, "GET", "/admin/documents/JD-3/approvals", &[], 200),
+    // Allowed, and refused as JD-3 has no approval 1: whoever approved
+    // may withdraw, whatever their role is now.
+    (
+        1,
+        "GET",
+        "/admin/documents/JD-3/approvals/1/withdraw",
+        &[],
+        404,
+    ),
+    (
+        1,
+        "POST",
+        "/admin/documents/JD-3/approvals/1/withdraw",
+        &[("reason", "x"), ("code", "000000")],
+        404,
+    ),
     (1, "GET", "/admin/projects/joedocs", &[], 200),
     (1, "GET", "/admin/skills", &[], 200),
     (1, "GET", "/admin/skills/joedocs-planner", &[], 200),
@@ -21806,6 +21855,15 @@ const ROLE_ACTIONS: &[RoleAction] = &[
         "POST",
         "/admin/documents/JD-3/resolve-attention",
         &[("attention", "Which?"), ("content", "Yes.")],
+        409,
+    ),
+    (3, "GET", "/admin/documents/JD-3/approvals/new", &[], 200),
+    // Allowed, and refused as JD-3 asks for no approval.
+    (
+        3,
+        "POST",
+        "/admin/documents/JD-3/approvals/feedback",
+        &[("request", "Agreed?"), ("content", "Yes.")],
         409,
     ),
     (
@@ -21869,6 +21927,17 @@ const ROLE_ACTIONS: &[RoleAction] = &[
         "/admin/documents/JD-2/archive",
         &[("reason", "done")],
         303,
+    ),
+    (
+        4,
+        "POST",
+        "/admin/documents/JD-3/approvals",
+        &[
+            ("request", "Agreed?"),
+            ("revision", "1"),
+            ("code", "000000"),
+        ],
+        409,
     ),
     (
         4,

@@ -305,7 +305,7 @@ impl Store {
     }
 
     /// The lock refusal for `name`, when it is locked now.
-    fn name_locked(&self, name: &str) -> Result<Option<AdminRefusal>, Error> {
+    pub(super) fn name_locked(&self, name: &str) -> Result<Option<AdminRefusal>, Error> {
         let counted = self.counted(name)?;
         let now = self.clock.now();
         let now_text = format_timestamp(now);

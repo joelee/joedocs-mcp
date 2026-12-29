@@ -184,9 +184,14 @@ TOML
     jd project set demo --git-origin git@github.com:example/demo.git \
         --agent-profile "Sample data for trying JoeDocs: write freely." --owner dev >/dev/null
     token="$(token_for scratch-seed demo:write sandbox:write)"
+    # The person who approves in the sample (JD-173). The one-time password
+    # is used up by the seed, and stays in this shell as the token does.
+    local approver=sam approver_password
+    approver_password="$(jd user create "$approver" | tail -n 1)"
     start_server "$scratch/seed-server.log"
     local seeded
     seeded="$(cd "$root" && SCRATCH_MCP_URL="http://127.0.0.1:$port/mcp" SCRATCH_TOKEN="$token" \
+        SCRATCH_APPROVER="$approver" SCRATCH_APPROVER_PASSWORD="$approver_password" \
         cargo run --locked --quiet --example scratch_seed)"
     stop_server
     # Removal and restore are an administrator's, so they go through the

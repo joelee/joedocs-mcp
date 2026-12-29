@@ -23,6 +23,7 @@ superseded_by = { description = "The document that replaced this one (read by th
 sources = { description = "External sources, as URLs", value = "list" }
 confidence = { description = "How sure the author is", values = ["high", "medium", "low"] }
 web_research_used = { description = "Whether web research informed it", value = "boolean" }
+approval_requested = { description = "What the user is asked to approve in this file, one line; lights the Board card. The user's answer in the web interface removes it; otherwise remove it, never empty it", value = "string" }
 approved_by = { description = "Who approved it" }
 approved_at = { description = "When it was approved, a UTC time", aliases = ["accepted_on"] }
 pr_reference = { description = "A pull request, as owner/repo#123" }

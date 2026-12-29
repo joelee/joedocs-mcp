@@ -5,8 +5,9 @@ use std::fmt::Write as _;
 
 use super::documents::{DocumentInfo, RevisionInfo, live_row, parse_id, revision_with_content};
 use super::files::{files_at, main_stem};
+use super::identity::FileHistory;
 use super::{Error, Store};
-use crate::db::{self, DocumentRow, FileChange, RevisionFileRow, RevisionRow};
+use crate::db::{self, Connection, DocumentRow, FileChange, RevisionFileRow, RevisionRow};
 use crate::document::FilePath;
 
 /// Most revisions one history page may return.
@@ -150,23 +151,29 @@ impl Store {
             ));
         }
         let row = live_row(&self.conn, &parse_id(id)?)?;
-        let changes = db::revision_files(&self.conn, &row.id)?;
-        let lineage = lineage(&row, &changes, file, row.revision)?;
+        let lineage = lineage(&self.conn, &row, file)?;
         let total = lineage.len() as u64;
         let offset = start - 1;
         let mut revisions = Vec::new();
-        for (revision, path) in lineage
-            .into_iter()
+        for (index, change) in lineage
+            .iter()
+            .enumerate()
             .skip(usize::try_from(offset).unwrap_or(usize::MAX))
             .take(usize::try_from(limit).unwrap_or(usize::MAX))
         {
+            let revision = change.revision;
             let found = db::get_revision(&self.conn, &row.id, revision)?.ok_or_else(|| {
                 Error::invalid("file", format!("revision {revision} is not indexed"))
             })?;
-            let vault = file_vault(&found, &path, revision_is_main(&changes, revision, &path));
+            let vault = file_vault(&found, &change.path, change.main);
             let mut info = RevisionInfo::from(found);
             info.path = vault;
-            info.file = Some(path);
+            info.file = Some(change.path.clone());
+            info.left = !has_file(change);
+            info.before = lineage[index + 1..]
+                .iter()
+                .find(|earlier| has_file(earlier))
+                .map(|earlier| earlier.revision);
             revisions.push(info);
         }
         let shown = offset + revisions.len() as u64;
@@ -180,12 +187,14 @@ impl Store {
 
     /// The unified diff of one file of a multi-file document from revision
     /// `from` to `to` (the latest when `None`). `file` is its path at `to`;
-    /// the diff follows it back through renames to its path at `from`.
+    /// the diff follows it through renames, archives and restores to its
+    /// path at `from`.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::FileNotFound`] when the file did not exist at either
-    /// revision, and the errors of [`Store::diff`].
+    /// Returns [`Error::FileNotFound`] when no file is at that path at `to`,
+    /// a name it had before or after included, or the file was not in the
+    /// document at `from`; and the errors of [`Store::diff`].
     pub fn diff_file(
         &self,
         id: &str,
@@ -204,19 +213,24 @@ impl Store {
         let to = to.unwrap_or(row.revision);
         let old = revision_with_content(&self.conn, &row, from, "from")?;
         let new = revision_with_content(&self.conn, &row, to, "to")?;
-        let changes = db::revision_files(&self.conn, &row.id)?;
-        let lineage = lineage(&row, &changes, file, to)?;
-        let main = lineage
-            .first()
-            .is_some_and(|(revision, path)| revision_is_main(&changes, *revision, path));
+        let named = named(&row, file)?;
+        let (then, now) = if let Some(path) = &named {
+            let files = FileHistory::of(&self.conn, &row.id)?;
+            let at = |revision| files.followed(&path.key(), to, revision).ok();
+            (at(from).map(str::to_owned), at(to).map(str::to_owned))
+        } else {
+            let changes = db::revision_files(&self.conn, &row.id)?;
+            let at = |revision| files_at(&changes, revision).main.map(|(stem, _)| stem);
+            (at(from), at(to))
+        };
         let not_at = |revision: u64, name: &str| Error::FileNotFound {
             id: row.id.clone(),
             file: name.to_owned(),
             at: format!(" at revision {revision}"),
         };
-        let name_to = name_at(&changes, main, &lineage, to).ok_or_else(|| not_at(to, file))?;
-        let name_from =
-            name_at(&changes, main, &lineage, from).ok_or_else(|| not_at(from, &name_to))?;
+        let name_to = now.ok_or_else(|| not_at(to, file))?;
+        let name_from = then.ok_or_else(|| not_at(from, &name_to))?;
+        let main = named.is_none();
         let hunks = self.history.diff(
             (&old.commit_id, &file_vault(&old, &name_from, main)),
             (&new.commit_id, &file_vault(&new, &name_to, main)),
@@ -351,13 +365,6 @@ fn whole(diff: &mut String, text: &str, sign: char) {
     }
 }
 
-/// Whether the change recorded for `path` at `revision` is the main file's.
-fn revision_is_main(changes: &[RevisionFileRow], revision: u64, path: &str) -> bool {
-    changes
-        .iter()
-        .any(|c| c.revision == revision && c.main && c.path == path)
-}
-
 /// The vault path, at `revision`, of the file `path` (the main file's stem
 /// when `main`).
 fn file_vault(revision: &RevisionRow, path: &str, main: bool) -> String {
@@ -368,16 +375,9 @@ fn file_vault(revision: &RevisionRow, path: &str, main: bool) -> String {
     format!("{folder}/{path}.md")
 }
 
-/// The revisions up to `upto` that changed the file `file` names, newest
-/// first, each with the file's path then: for the main file every revision
-/// that changed it; for another file, back through its renames to its
-/// creation.
-fn lineage(
-    row: &DocumentRow,
-    changes: &[RevisionFileRow],
-    file: &str,
-    upto: u64,
-) -> Result<Vec<(u64, String)>, Error> {
+/// The path of the file that `file` names; `None` for the main file, by the
+/// name it has now.
+fn named(row: &DocumentRow, file: &str) -> Result<Option<FilePath>, Error> {
     if !row.multifile {
         return Err(Error::invalid(
             "file",
@@ -388,32 +388,29 @@ fn lineage(
         .strip_suffix(".md")
         .or_else(|| file.strip_suffix(".MD"))
         .unwrap_or(file);
-    let newest = changes.iter().rev().filter(|c| c.revision <= upto);
     if stem.to_lowercase() == main_stem(row).to_lowercase() {
-        return Ok(newest
-            .filter(|c| c.main)
-            .map(|c| (c.revision, c.path.clone()))
-            .collect());
+        return Ok(None);
     }
-    let path =
-        FilePath::parse_client(file, main_stem(row)).map_err(|m| Error::invalid("file", m))?;
-    let mut name = path.key();
-    let mut found = Vec::new();
-    for change in newest.filter(|c| !c.main) {
-        if change.path.to_lowercase() != name {
-            continue;
-        }
-        found.push((change.revision, change.path.clone()));
-        match change.change {
-            FileChange::Renamed => {
-                if let Some(from) = &change.from_path {
-                    name = from.to_lowercase();
-                }
-            }
-            FileChange::Added => break,
-            FileChange::Modified | FileChange::Removed => {}
-        }
-    }
+    let path = FilePath::parse_client(file, main_stem(row));
+    path.map(Some).map_err(|m| Error::invalid("file", m))
+}
+
+/// The changes of the file `file` names, newest first, at most one per
+/// revision: for the main file every change of it; for another file, back
+/// through its renames and restores to its creation. A name that a file no
+/// longer has gives its changes up to when it had it.
+fn lineage(
+    conn: &Connection,
+    row: &DocumentRow,
+    file: &str,
+) -> Result<Vec<RevisionFileRow>, Error> {
+    let Some(path) = named(row, file)? else {
+        let mut changes = db::revision_files(conn, &row.id)?;
+        changes.retain(|change| change.main);
+        changes.reverse();
+        return Ok(changes);
+    };
+    let found = FileHistory::of(conn, &row.id)?.back_from(&path.key());
     if found.is_empty() {
         return Err(Error::FileNotFound {
             id: row.id.clone(),
@@ -424,21 +421,7 @@ fn lineage(
     Ok(found)
 }
 
-/// The file's path at `revision`, given its `lineage` (newest first), if
-/// it existed then.
-fn name_at(
-    changes: &[RevisionFileRow],
-    main: bool,
-    lineage: &[(u64, String)],
-    revision: u64,
-) -> Option<String> {
-    let at = files_at(changes, revision);
-    if main {
-        return at.main.map(|(stem, _)| stem);
-    }
-    // Its newest change at or before `revision` gives its name then.
-    let (_, path) = lineage.iter().find(|(r, _)| *r <= revision)?;
-    at.files
-        .get(&path.to_lowercase())
-        .map(|(path, _)| path.clone())
+/// Whether the file was in the document after `change`.
+fn has_file(change: &RevisionFileRow) -> bool {
+    change.change != FileChange::Removed
 }

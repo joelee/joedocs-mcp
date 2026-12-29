@@ -1,6 +1,6 @@
 //! Resolving a document's `attention` flag with a comment (JD-159 REQ-08).
 
-use super::comments::check_new;
+use super::comments::{Answers, check_new};
 use super::documents::live_row;
 use super::{Actor, AddedComment, Changed, Error, NewComment, Store, begin_write};
 
@@ -62,7 +62,7 @@ impl Store {
             return Err(Error::AttentionChanged { id, now });
         }
         self.check_key_removal(actor, &id, KEY)?;
-        let comment = self.add_comment_locked(actor, &comment, Some(shown.text))?;
+        let comment = self.add_comment_locked(actor, &comment, Answers::Attention(shown.text))?;
         let summary = format!("Attention resolved in {}", comment.comment_id);
         let cleared = self.remove_key_locked(actor, &id, KEY, &summary);
         Ok(ResolvedAttention { comment, cleared })

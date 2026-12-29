@@ -393,6 +393,65 @@ async fn a_stream_goes_on_from_the_position_sent() {
     server.stop().await.unwrap();
 }
 
+/// JD-173 AC-12: an approval and a withdrawal each send an event, without
+/// any text; and a cursor from 0.7.8, which has no approvals, misses none.
+#[tokio::test]
+async fn a_stream_tells_of_approvals_also_from_a_cursor_of_0_7_8() {
+    let config = super::approvals::config();
+    let server = start_from(&config, |_| Ok(()), ServerOptions::from_config(&config))
+        .await
+        .unwrap();
+    let writer = server.client(&server.writer).await.unwrap();
+    new_plan(&writer, "Plan").await.unwrap();
+    let wire = Wire::open(&server, "2026-07-28").await.unwrap();
+    let schema = event_type(&wire).await.unwrap()["payloadSchema"].clone();
+    let from = |cursor: &Value| json!({"arguments": {"document_id": "JD-1"}, "cursor": cursor});
+    let (mut stream, _) = EventStream::open(&wire, from(&Value::Null)).await.unwrap();
+
+    let named = json!({"document_id": "JD-1",
+        "set": {"status": "approved", "approved_by": "NAME-TEXT"}});
+    ok(&writer, "change_document_front_matter", named)
+        .await
+        .unwrap();
+    let event = stream.event(SOON).await.unwrap();
+    fits(&event["data"], &schema, "data").unwrap();
+    let approval = event["data"]["changes"][0]["approvals"][0].clone();
+    assert_eq!(approval["id"], "JD-1-A1", "{event}");
+    assert_eq!(approval["kind"], "recorded_by_key");
+    assert_eq!(approval["revision"], 2);
+
+    {
+        let mut store = store_from(&server.root, &config).unwrap();
+        store
+            .create_user("joe", "$argon2id$x", &joedocs::auth::OsRandom)
+            .unwrap();
+        let joe = Actor::new("joe", "joedocs-web").with_user(store.user("joe").unwrap().id);
+        store
+            .withdraw_approval(&joe, "JD-1-A1", "REASON-TEXT", None)
+            .unwrap();
+    }
+    let withdrawal = stream.event(SOON).await.unwrap();
+    fits(&withdrawal["data"], &schema, "data").unwrap();
+    let change = &withdrawal["data"]["changes"][0];
+    assert_eq!(change["revisions"], json!([]), "{withdrawal}");
+    assert_eq!(change["approvals"][0]["id"], "JD-1-A2");
+    assert_eq!(change["approvals"][0]["withdraws"], "JD-1-A1");
+    for told in [&event, &withdrawal] {
+        assert!(!told.to_string().contains("-TEXT"), "{told}");
+    }
+    drop(stream);
+
+    let (mut stream, active) = EventStream::open(&wire, from(&json!("1;JD-1:1:0")))
+        .await
+        .unwrap();
+    assert_eq!(active["truncated"], false, "{active}");
+    let event = stream.event(Duration::from_secs(1)).await.unwrap();
+    let approvals = event["data"]["changes"][0]["approvals"].as_array().unwrap();
+    assert_eq!(approvals.len(), 2, "{event}");
+    writer.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
 /// JD-164 D-09: changes close together make one event, whatever else is
 /// written meanwhile.
 #[tokio::test]

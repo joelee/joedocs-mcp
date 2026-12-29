@@ -13,6 +13,7 @@ use std::fs;
 use indexmap::IndexMap;
 
 use super::admin_files::{TARGET_DOCUMENT, TARGET_FILE, TARGET_REVISION};
+use super::approvals::APPROVAL_TRAILER;
 use super::comments::{COMMENT_ACTION_TRAILER, COMMENT_TRAILER};
 use super::convert_all::{CONVERTED_PATH_TRAILER, CONVERTED_TRAILER};
 use super::documents::{
@@ -42,7 +43,7 @@ const TRAILER_PREFIX: &str = "JoeDocs-";
 
 /// The `JoeDocs-` trailers this version reads. No release has written
 /// another, so any other one comes from a newer release (JD-84 REQ-02).
-const KNOWN_TRAILERS: [&str; 19] = [
+const KNOWN_TRAILERS: [&str; 20] = [
     DOCUMENT,
     REVISION,
     ACTION,
@@ -62,6 +63,7 @@ const KNOWN_TRAILERS: [&str; 19] = [
     STATUS_CHANGED_TRAILER,
     COMMENT_TRAILER,
     COMMENT_ACTION_TRAILER,
+    APPROVAL_TRAILER,
 ];
 
 /// Why `commit` was written by a newer release, if it was: a `JoeDocs-`
@@ -134,6 +136,8 @@ struct Replay {
     stamp: Option<(String, String)>,
     /// Its comments (JD-137).
     comments: super::comment_replay::Comments,
+    /// Its approval records (JD-173).
+    approvals: super::approval_replay::Approvals,
 }
 
 /// One sub-file, as replayed so far.
@@ -169,6 +173,8 @@ struct Rebuilt {
     changes: Vec<RevisionFileRow>,
     comments: Vec<super::comment_replay::RebuiltComment>,
     last_comment: u64,
+    approvals: Vec<db::ApprovalRow>,
+    last_approval: u64,
 }
 
 /// A sub-file ready to insert, with its search entries when live.
@@ -229,6 +235,8 @@ impl Store {
                 replay(&mut replays, &commit, &mut created)?;
             } else if commit.trailer(COMMENT_TRAILER).is_some() {
                 replay_comment(&mut replays, &commit, &mut comments_added)?;
+            } else if commit.trailer(APPROVAL_TRAILER).is_some() {
+                replay_approval(&mut replays, &commit)?;
             } else if commit.trailer(KEY_RENAMED_TRAILER).is_some() {
                 replay_key_change(&mut replays, &commit, KEY_RENAMED_TRAILER)?;
             } else if commit.trailer(KEYS_FIXED_TRAILER).is_some() {
@@ -251,12 +259,18 @@ impl Store {
         let mut files = Vec::new();
         let mut changes = Vec::new();
         let mut comments = Vec::new();
-        let mut last_comments = Vec::new();
+        let mut last_numbers = Vec::new();
+        let mut approvals = Vec::new();
         for mut document in documents {
             files.append(&mut document.files);
             changes.append(&mut document.changes);
             comments.append(&mut document.comments);
-            last_comments.push((document.row.id.clone(), document.last_comment));
+            approvals.append(&mut document.approvals);
+            last_numbers.push((
+                document.row.id.clone(),
+                document.last_comment,
+                document.last_approval,
+            ));
             insert(&tx, document, &mut report)?;
         }
         // In the order the live store added them, so they get its IDs.
@@ -267,8 +281,12 @@ impl Store {
                 db::index_comment(&tx, id, body)?;
             }
         }
-        for (id, last) in last_comments {
-            db::set_last_comment_seq(&tx, &id, last)?;
+        for approval in &approvals {
+            db::insert_approval(&tx, approval)?;
+        }
+        for (id, comment, approval) in last_numbers {
+            db::set_last_comment_seq(&tx, &id, comment)?;
+            db::set_last_approval_seq(&tx, &id, approval)?;
         }
         // In the order the live store created them, so they get its IDs.
         files.sort_by_key(|file| file.order);
@@ -305,22 +323,51 @@ fn replay_comment(
 ) -> Result<(), Error> {
     let (comment, action) = super::comment_replay::named(commit)?;
     let id = comment.document().to_string();
+    let (doc, folder) = live_folder(replays, &id).ok_or_else(|| {
+        bad(
+            &commit.id,
+            format!("{comment} is a comment of {id}, which is not a live multi-file document"),
+        )
+    })?;
+    super::comment_replay::replay(
+        &mut doc.comments,
+        commit,
+        (&comment, action),
+        &folder,
+        added,
+    )
+}
+
+/// Adds one approval commit (JD-173 D-15) to its document's replay, which
+/// must be live and multi-file.
+fn replay_approval(replays: &mut IndexMap<String, Replay>, commit: &Logged) -> Result<(), Error> {
+    let approval = super::approval_replay::named(commit)?;
+    let id = approval.document().to_string();
+    let (doc, folder) = live_folder(replays, &id).ok_or_else(|| {
+        bad(
+            &commit.id,
+            format!("{approval} is an approval of {id}, which is not a live multi-file document"),
+        )
+    })?;
+    super::approval_replay::replay(&mut doc.approvals, commit, &approval, &folder)
+}
+
+/// The replay of `id` and its folder, when it is a live multi-file
+/// document.
+fn live_folder<'a>(
+    replays: &'a mut IndexMap<String, Replay>,
+    id: &str,
+) -> Option<(&'a mut Replay, String)> {
     let doc = replays
-        .get_mut(&id)
-        .filter(|doc| doc.multifile && doc.archived.is_none())
-        .ok_or_else(|| {
-            bad(
-                &commit.id,
-                format!("{comment} is a comment of {id}, which is not a live multi-file document"),
-            )
-        })?;
-    let main = doc
+        .get_mut(id)
+        .filter(|doc| doc.multifile && doc.archived.is_none())?;
+    let folder = doc
         .revisions
         .last()
-        .map(|r| r.path.clone())
+        .and_then(|r| r.path.rsplit_once('/'))
+        .map(|(folder, _)| folder.to_owned())
         .unwrap_or_default();
-    let folder = main.rsplit_once('/').map_or("", |(folder, _)| folder);
-    super::comment_replay::replay(&mut doc.comments, commit, (&comment, action), folder, added)
+    Some((doc, folder))
 }
 
 /// Adds one commit to its document's replay. `created` counts the sub-files
@@ -1134,12 +1181,9 @@ fn replay_files(
     if let Some(old) = &old_folder {
         move_with_folder(doc, commit, old, folder, &mut named)?;
     }
-    super::comment_replay::claim(
-        &mut doc.comments,
-        commit,
-        (old_folder.as_deref(), folder),
-        &mut named,
-    );
+    let folders = (old_folder.as_deref(), folder);
+    super::comment_replay::claim(&mut doc.comments, commit, folders, &mut named);
+    super::approval_replay::claim(&mut doc.approvals, commit, folders, &mut named);
     if let Some((_, path)) = commit
         .changes
         .iter()
@@ -1308,8 +1352,11 @@ fn rebuild(history: &dyn History, id: &str, replay: Replay) -> Result<Rebuilt, E
         changes,
         stamp,
         comments,
+        approvals,
     } = replay;
     let last_comment = comments.last;
+    let last_approval = super::approval_replay::last(&approvals);
+    let approvals = super::approval_replay::rebuild(history, id, approvals)?;
     let comments = super::comment_replay::rebuild(history, id, comments, archived.is_some())?;
     let (Some((commit, path)), Some(last)) = (content, revisions.last()) else {
         let commit = revisions.first().map_or("(none)", |r| r.commit_id.as_str());
@@ -1386,6 +1433,8 @@ fn rebuild(history: &dyn History, id: &str, replay: Replay) -> Result<Rebuilt, E
         changes,
         comments,
         last_comment,
+        approvals,
+        last_approval,
     })
 }
 
@@ -1531,8 +1580,9 @@ pub(super) fn drifted(
                     drifted.push((row.id.clone(), path));
                 }
             }
-            for (comment, path) in super::comments::live_comments(conn, &row)? {
-                if !same(&path, &comment.content_sha256) {
+            for file in super::beside::all(conn, &row)? {
+                let path = file.path(&row);
+                if !same(&path, &file.content_sha256) {
                     drifted.push((row.id.clone(), path));
                 }
             }

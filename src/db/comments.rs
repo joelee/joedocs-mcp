@@ -140,8 +140,8 @@ pub fn last_comment_seq(conn: &Connection, document_id: &str) -> rusqlite::Resul
     )
 }
 
-/// The last revision and the last comment number of `document_id` from
-/// before `time`; 0 for none.
+/// The last revision, and the last comment and approval numbers, of
+/// `document_id` from before `time`; 0 for none.
 ///
 /// # Errors
 ///
@@ -150,15 +150,17 @@ pub fn last_before(
     conn: &Connection,
     document_id: &str,
     time: &str,
-) -> rusqlite::Result<(u64, u64)> {
+) -> rusqlite::Result<(u64, u64, u64)> {
     conn.query_row(
         "SELECT
              (SELECT coalesce(max(revision), 0) FROM revisions
               WHERE document_id = ?1 AND created_at < ?2),
              (SELECT coalesce(max(number), 0) FROM comments
+              WHERE document_id = ?1 AND created_at < ?2),
+             (SELECT coalesce(max(number), 0) FROM approvals
               WHERE document_id = ?1 AND created_at < ?2)",
         [document_id, time],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )
 }
 

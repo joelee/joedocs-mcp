@@ -11,14 +11,13 @@
 use std::fmt;
 use std::str::FromStr;
 
-use super::documents::{integrity, live_row, parse_id, sha256};
+use super::documents::{live_row, parse_id, sha256};
 use super::journal::Journal;
-use super::{Actor, Error, Store, begin_write};
+use super::{Actor, Error, Role, Store, begin_write};
 use crate::db::{self, CommentRow, DocumentRow};
 use crate::document::DocumentId;
-use crate::document::front_matter;
 use crate::document::front_matter::Fields;
-use crate::history::{Commit, History};
+use crate::history::Commit;
 
 /// The folder of a document's comments, inside its own folder.
 pub const COMMENTS_DIR: &str = "~comments";
@@ -30,9 +29,20 @@ pub const COMMENTS_PATTERN: &str = "~comments/*";
 /// flag's text (JD-159 D-15).
 pub(super) const RESOLVED_ATTENTION: &str = "resolved_attention";
 
+/// The key of a comment sent as feedback on a request for approval: the
+/// request's text (JD-173 REQ-03).
+pub(super) const ANSWERED_REQUEST: &str = "answered_request";
+
+/// The key naming the file that asked, when it is not the main file.
+pub(super) const ANSWERED_FILE: &str = "answered_file";
+
+/// The key saying what the person who sent the feedback was on the project
+/// then, `admin` or `writer` (JD-173 AMD01-REQ-07).
+pub(super) const ANSWERED_ROLE: &str = "answered_role";
+
 /// The front matter keys of a comment file, all written by the server, in
 /// the order they are written (D-02).
-pub const COMMENT_KEYS: [&str; 12] = [
+pub const COMMENT_KEYS: [&str; 15] = [
     "id",
     "document",
     "comment",
@@ -43,6 +53,9 @@ pub const COMMENT_KEYS: [&str; 12] = [
     "created_by_user",
     "client",
     RESOLVED_ATTENTION,
+    ANSWERED_REQUEST,
+    ANSWERED_FILE,
+    ANSWERED_ROLE,
     "edited_at",
     "edited_by",
 ];
@@ -126,6 +139,40 @@ pub struct NewComment<'a> {
     pub reply_to: Option<&'a str>,
 }
 
+/// What a comment written with it takes off its document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Answers<'a> {
+    /// Nothing: a plain comment.
+    Nothing,
+    /// The document's `attention` flag, with this text.
+    Attention(&'a str),
+    /// A file's request for approval, with this text.
+    Request {
+        /// The request.
+        text: &'a str,
+        /// The file that asked; `None` for the main file.
+        file: Option<&'a str>,
+        /// What the person who answers is on the project now.
+        role: Role,
+    },
+}
+
+impl Answers<'_> {
+    /// The front matter keys that say so.
+    fn keys(self) -> Vec<(&'static str, String)> {
+        match self {
+            Self::Nothing => Vec::new(),
+            Self::Attention(flag) => vec![(RESOLVED_ATTENTION, flag.to_owned())],
+            Self::Request { text, file, role } => {
+                std::iter::once((ANSWERED_REQUEST, text.to_owned()))
+                    .chain(file.map(|file| (ANSWERED_FILE, file.to_owned())))
+                    .chain([(ANSWERED_ROLE, role.as_str().to_owned())])
+                    .collect()
+            }
+        }
+    }
+}
+
 /// What [`Store::add_comment`] wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddedComment {
@@ -161,17 +208,17 @@ impl Store {
     ) -> Result<AddedComment, Error> {
         check_new(actor, request)?;
         let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
-        self.add_comment_locked(actor, request, None)
+        self.add_comment_locked(actor, request, Answers::Nothing)
     }
 
     /// [`Store::add_comment`] while the caller holds the write lock;
-    /// `resolved` is the attention flag it resolves. Refuses before it
+    /// `answers` is the flag or the request it answers. Refuses before it
     /// writes anything.
     pub(super) fn add_comment_locked(
         &mut self,
         actor: &Actor,
         request: &NewComment<'_>,
-        resolved: Option<&str>,
+        answers: Answers<'_>,
     ) -> Result<AddedComment, Error> {
         let id = check_new(actor, request)?;
         let row = live_row(&self.conn, &id)?;
@@ -194,8 +241,8 @@ impl Store {
         let at = self.clock.now();
         let created = crate::clock::format_timestamp(at);
         let mut fields = new_fields(actor, &comment_id, number, reply_to.as_ref(), &created);
-        if let Some(flag) = resolved {
-            fields.insert(RESOLVED_ATTENTION.into(), flag.into());
+        for (key, value) in answers.keys() {
+            fields.insert(key.to_owned(), value.into());
         }
         let text = render_comment(&fields, request.content)?;
         let size = text.len() as u64;
@@ -397,66 +444,6 @@ pub(super) fn live_comments(
             (comment, path)
         })
         .collect())
-}
-
-/// Refuses to go on when a live comment file of `row` is not the one the
-/// index recorded: changed, removed or unreadable outside the server.
-pub(super) fn verify_comments(
-    conn: &db::Connection,
-    home: &std::path::Path,
-    row: &DocumentRow,
-) -> Result<(), Error> {
-    for (comment, path) in live_comments(conn, row)? {
-        match std::fs::read(home.join(&path)) {
-            Ok(bytes) if sha256(&bytes) == comment.content_sha256 => {}
-            _ => {
-                return Err(Error::Integrity {
-                    id: row.id.clone(),
-                    path,
-                });
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Brings back the live comments of `then`, the document as archived,
-/// into the folder of the restored document, `scope.row`, as they were
-/// when it was archived (JD-137 D-12): writes each through the pending
-/// journal, adds its path to the pending paths, and puts its text back in
-/// the search index.
-pub(super) fn bring_back(
-    scope: &super::folders::Scope<'_>,
-    history: &dyn History,
-    then: &DocumentRow,
-    pending: &mut super::folders::Pending,
-) -> Result<(), Error> {
-    let (conn, home, now) = (scope.conn, scope.home, scope.row);
-    let super::folders::Pending { journal, paths, .. } = pending;
-    let comments = live_comments(conn, then)?;
-    if comments.is_empty() {
-        return Ok(());
-    }
-    let archive =
-        db::get_revision(conn, &then.id, then.revision)?.ok_or_else(|| integrity(then))?;
-    let before = format!("{}^", archive.commit_id);
-    for (comment, old) in comments {
-        let bytes = history.show(&before, &old)?;
-        if sha256(&bytes) != comment.content_sha256 {
-            return Err(Error::Integrity {
-                id: then.id.clone(),
-                path: old,
-            });
-        }
-        let text = String::from_utf8(bytes).map_err(|_| integrity(then))?;
-        let parsed = front_matter::parse(&text).map_err(|_| integrity(then))?;
-        let new = comment_path(now, comment.number);
-        super::vault::refuse_unknown(home, &new)?;
-        journal.write(&home.join(&new), text.as_bytes())?;
-        db::index_comment(conn, comment.id, parsed.body)?;
-        paths.push(new);
-    }
-    Ok(())
 }
 
 /// The commit message of a change to a comment: `subject`, then the

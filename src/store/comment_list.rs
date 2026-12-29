@@ -1,11 +1,13 @@
 //! Listing a document's comments, a page at a time (JD-137 D-08).
 
 use super::comment_changes::read_comment;
-use super::comments::{RESOLVED_ATTENTION, comment_path};
+use super::comments::{
+    ANSWERED_FILE, ANSWERED_REQUEST, ANSWERED_ROLE, RESOLVED_ATTENTION, comment_path,
+};
 use super::documents::{integrity, live_row, parse_id};
 use super::{Error, Store};
 use crate::db::{self, CommentRow};
-use crate::document::front_matter;
+use crate::document::front_matter::{self, Fields};
 
 /// Most comments one page may hold.
 pub const MAX_COMMENT_LIMIT: u64 = 200;
@@ -38,6 +40,14 @@ pub struct ListedComment {
     /// The attention flag it resolved (JD-159 D-15), on a live comment
     /// that did.
     pub resolved_attention: Option<String>,
+    /// The request for approval it answered with feedback (JD-173 REQ-03),
+    /// on a live comment that did.
+    pub answered_request: Option<String>,
+    /// The file that asked, when it was not the main file.
+    pub answered_file: Option<String>,
+    /// The role on the project, when they sent it, of the person whose
+    /// feedback it is: `admin` or `writer`.
+    pub answered_role: Option<String>,
 }
 
 /// One page of a document's comments.
@@ -54,6 +64,44 @@ pub struct CommentPage {
     pub next_start: Option<u64>,
 }
 
+/// The part of a list that a request asks for.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Page {
+    skip: usize,
+    take: usize,
+}
+
+impl Page {
+    /// `limit` items from the 1-based `start`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] for a bad `start` or `limit`.
+    pub(super) fn new(start: u64, limit: u64) -> Result<Self, Error> {
+        if start == 0 {
+            return Err(Error::invalid("start", "must be 1 or more"));
+        }
+        if limit == 0 || limit > MAX_COMMENT_LIMIT {
+            return Err(Error::invalid(
+                "limit",
+                format!("must be 1 to {MAX_COMMENT_LIMIT}"),
+            ));
+        }
+        Ok(Self {
+            skip: usize::try_from(start - 1).unwrap_or(usize::MAX),
+            take: usize::try_from(limit).unwrap_or(usize::MAX),
+        })
+    }
+
+    /// The page of `items`, and `start` for the next one, if there is one.
+    pub(super) fn of<T>(self, items: Vec<T>) -> (Vec<T>, Option<u64>) {
+        let shown = self.skip.saturating_add(self.take);
+        let next_start = (shown < items.len()).then(|| shown as u64 + 1);
+        let page = items.into_iter().skip(self.skip).take(self.take);
+        (page.collect(), next_start)
+    }
+}
+
 impl Store {
     /// A page of the comments of live document `request.document_id`,
     /// oldest first: live comments with their text, read from their files,
@@ -66,46 +114,36 @@ impl Store {
     /// [`Error::Integrity`] for a comment file changed outside the server,
     /// and database errors.
     pub fn list_comments(&self, request: &CommentsRequest<'_>) -> Result<CommentPage, Error> {
-        if request.start == 0 {
-            return Err(Error::invalid("start", "must be 1 or more"));
-        }
-        if request.limit == 0 || request.limit > MAX_COMMENT_LIMIT {
-            return Err(Error::invalid(
-                "limit",
-                format!("must be 1 to {MAX_COMMENT_LIMIT}"),
-            ));
-        }
+        let page = Page::new(request.start, request.limit)?;
         let row = live_row(&self.conn, &parse_id(request.document_id)?)?;
         let newer: Vec<CommentRow> = db::document_comments(&self.conn, &row.id)?
             .into_iter()
             .filter(|comment| comment.number > request.since)
             .collect();
-        let skip = usize::try_from(request.start - 1).unwrap_or(usize::MAX);
-        let take = usize::try_from(request.limit).unwrap_or(usize::MAX);
-        let shown = skip.saturating_add(take);
-        let next_start = (shown < newer.len()).then(|| shown as u64 + 1);
+        let (newer, next_start) = page.of(newer);
         let comments = newer
             .into_iter()
-            .skip(skip)
-            .take(take)
             .map(|comment| {
-                let (content, resolved_attention) = if comment.removed_at.is_some() {
-                    (None, None)
+                let (content, fields) = if comment.removed_at.is_some() {
+                    (None, Fields::new())
                 } else {
                     let path = comment_path(&row, comment.number);
                     let text = read_comment(&self.paths.home, &row, &comment, &path)?;
                     let parsed = front_matter::parse(&text).map_err(|_| integrity(&row))?;
-                    let resolved = parsed.fields.get(RESOLVED_ATTENTION);
-                    (
-                        Some(parsed.body.to_owned()),
-                        resolved.and_then(|v| v.as_str()).map(str::to_owned),
-                    )
+                    (Some(parsed.body.to_owned()), parsed.fields)
+                };
+                let text = |key: &str| {
+                    let value = fields.get(key).and_then(serde_json::Value::as_str);
+                    value.map(str::to_owned)
                 };
                 Ok(ListedComment {
                     id: format!("{}-{}", row.id, comment.number),
                     reply_to: comment.reply_to.map(|n| format!("{}-{n}", row.id)),
                     content,
-                    resolved_attention,
+                    resolved_attention: text(RESOLVED_ATTENTION),
+                    answered_request: text(ANSWERED_REQUEST),
+                    answered_file: text(ANSWERED_FILE),
+                    answered_role: text(ANSWERED_ROLE),
                     row: comment,
                 })
             })

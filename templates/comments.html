@@ -13,6 +13,7 @@
   <a href="{{ source_href }}">Source</a>
   <a href="{{ history_href }}">History</a>
   <a href="{{ tab.href }}" aria-current="page">Comments ({{ tab.live }})</a>
+  {% if let Some(approvals) = approvals_tab %}<a href="{{ approvals.href }}">Approvals ({{ approvals.standing }})</a>{% endif %}
 </nav>
 
 {% if let Some(href) = new_href %}<p class="tab-action"><a class="button" href="{{ href }}">New Comment</a></p>{% endif %}
@@ -47,6 +48,7 @@
     <p class="comment-head"><a href="#c{{ comment.number }}" class="comment-id"><code>{{ comment.id }}</code></a> <span class="comment-author">{{ comment.author }}</span> <span class="hint">({{ comment.client }})</span> <time datetime="{{ comment.created }}">{{ comment.created }}</time>{% if let Some((at, by)) = comment.edited %} <span class="hint">edited <time datetime="{{ at }}">{{ at }}</time> by {{ by }}</span>{% endif %}</p>
     {% if let Some(reply) = comment.reply %}<p class="comment-reply hint">{% if reply.removed %}Reply to a removed comment, {% else %}Reply to {% endif %}<a href="#c{{ reply.number }}"><code>{{ reply.id }}</code></a></p>{% endif %}
     {% if let Some(text) = comment.resolved %}<p class="comment-resolved"><strong>Resolved:</strong> {{ text }}</p>{% endif %}
+    {% if let Some((text, file)) = comment.answered %}<p class="comment-resolved"><strong>Feedback on the request{% if let Some(name) = file %} for {{ name }}{% endif %}:</strong> {{ text }}</p>{% endif %}
     <div class="markdown comment-body"{% if let Some(src) = highlight %} data-highlight-src="{{ src|safe }}"{% endif %}>{{ comment.html|safe }}</div>
     <div class="comment-actions">
       {% if writes %}<a href="{{ tab.href }}/new?reply_to={{ comment.id }}">Reply</a>{% endif %}

@@ -13,13 +13,14 @@ use std::path::Path;
 
 use super::admin_files::{convert_locked, converted_row};
 use super::documents::{
-    Action, Change, Changed, FileTouch, finish, finish_with, live_row, parse_id, read_verified,
-    sha256, tidy_line,
+    Action, Change, Changed, FileTouch, FrontMatterChange, finish, finish_with, live_row, parse_id,
+    read_verified, sha256, tidy_line,
 };
 use super::editing::{MAX_EDITS, Replacement, appended, apply_edits};
 use super::files::{folder, is_main_name, main_stem, read_verified_file, vault_path};
 use super::journal::Journal;
 use super::relink::{self, Plan, RenameOptions, Renamed, RenamedFile};
+use super::stated::{Named, Stated, following, stated_in_file};
 use super::variables::{self, WriteContext};
 use super::{Actor, Error, Settings, Store, begin_write};
 use crate::db::{self, Connection, DocumentRow, FileChange, FileRow};
@@ -167,9 +168,9 @@ pub(super) fn parse_path(
     FilePath::parse_client(file, main_stem(row)).map_err(|message| Error::invalid(field, message))
 }
 
-/// Checks the main file, every live sub-file and every live comment of
-/// `row` against the index, so a revision never commits a file changed by
-/// hand (JD-137 AMD01-REQ-01).
+/// Checks the main file, every live sub-file, every live comment and every
+/// approval of `row` against the index, so a revision never commits a file
+/// changed by hand (JD-137 AMD01-REQ-01).
 pub(super) fn verify_all(
     conn: &Connection,
     home: &Path,
@@ -180,7 +181,7 @@ pub(super) fn verify_all(
     for file in live {
         read_verified_file(home, row, file)?;
     }
-    super::comments::verify_comments(conn, home, row)
+    super::beside::verify(conn, home, row)
 }
 
 /// Sets `key` in `extra` to `value`, or removes it when there is none.
@@ -314,6 +315,44 @@ struct FileEdit<'a> {
     new_file: Option<&'a str>,
     /// With `new_file`: rewrite the quick links to the file.
     relink: bool,
+    /// The front matter the client gave, which may state an approval
+    /// (JD-173 D-16); none for a write that takes none.
+    given: Option<&'a Fields>,
+    /// The ID of the approval the client says it acts on
+    /// ([`FrontMatterChange::approval`]).
+    approval: Option<&'a str>,
+}
+
+impl<'a> FileEdit<'a> {
+    /// The removal of a front matter key of `file`, at any revision.
+    fn key_removal((id, file): (&'a str, &'a str), summary: Option<String>) -> Self {
+        Self {
+            id,
+            file,
+            expected: None,
+            action: Action::FrontMatter,
+            summary,
+            new_file: None,
+            relink: false,
+            given: None,
+            approval: None,
+        }
+    }
+
+    /// The approvals the change states, for `file` whose keys were
+    /// `before` and are `after`, following the one it `named`, if it did.
+    fn stated(
+        &self,
+        named: Option<&Named>,
+        file: &str,
+        before: &Fields,
+        after: &Fields,
+    ) -> Result<Vec<Stated>, Error> {
+        let decided = self.given.map_or_else(Vec::new, |given| {
+            stated_in_file(file, given, Some(before), after)
+        });
+        following(named, Some(file), decided)
+    }
 }
 
 impl Store {
@@ -359,6 +398,8 @@ impl Store {
             summary: tidy_line(summary),
             new_file: None,
             relink: false,
+            given: Some(front_matter),
+            approval: None,
         };
         self.revise_file(actor, &edit, |draft, vars| {
             let before = draft.clone();
@@ -402,6 +443,8 @@ impl Store {
             summary: tidy_line(summary),
             new_file: None,
             relink: false,
+            given: None,
+            approval: None,
         };
         self.revise_file(actor, &edit, |draft, _| {
             let body = apply_edits(&draft.body, edits)?;
@@ -441,6 +484,8 @@ impl Store {
             summary: tidy_line(summary),
             new_file: None,
             relink: false,
+            given: None,
+            approval: None,
         };
         self.revise_file(actor, &edit, |draft, _| {
             draft.body = appended(&draft.body, content);
@@ -462,46 +507,38 @@ impl Store {
         remove: &[String],
         expected_revision: Option<u64>,
     ) -> Result<Changed, Error> {
-        self.change_file_front_matter_with_summary(
-            actor,
-            (id, file),
+        let change = FrontMatterChange {
+            document_id: id,
+            file: Some(file),
             set,
             remove,
             expected_revision,
-            None,
-        )
+            summary: None,
+            approval: None,
+        };
+        self.change_front_matter_as(actor, &change)
     }
 
-    /// [`Store::change_file_front_matter`] with a summary for the history.
-    /// A sub-file's `status` is a custom key: the status workflow does not
-    /// check it (JD-128 REQ-02).
-    ///
-    /// # Errors
-    ///
-    /// As [`Store::change_file_front_matter`].
-    pub fn change_file_front_matter_with_summary(
+    /// [`Store::change_front_matter_as`] for the sub-file `file`. Its
+    /// `status` is a custom key: the status workflow does not check it
+    /// (JD-128 REQ-02).
+    pub(super) fn change_file_front_matter_as(
         &mut self,
         actor: &Actor,
-        (id, file): (&str, &str),
-        set: &Fields,
-        remove: &[String],
-        expected_revision: Option<u64>,
-        summary: Option<&str>,
+        file: &str,
+        change: &FrontMatterChange<'_>,
     ) -> Result<Changed, Error> {
-        if set.is_empty() && remove.is_empty() {
-            return Err(Error::invalid(
-                "front_matter",
-                "nothing to change; give keys to set or remove",
-            ));
-        }
+        let FrontMatterChange { set, remove, .. } = *change;
         let edit = FileEdit {
-            id,
+            id: change.document_id,
             file,
-            expected: expected_revision,
+            expected: change.expected_revision,
             action: Action::FrontMatter,
-            summary: tidy_line(summary),
+            summary: tidy_line(change.summary),
             new_file: None,
             relink: false,
+            given: Some(set),
+            approval: change.approval,
         };
         self.revise_file(actor, &edit, |draft, vars| {
             let before = draft.clone();
@@ -568,6 +605,8 @@ impl Store {
             summary: None,
             new_file: Some(new_file),
             relink: options.rewrite_links,
+            given: None,
+            approval: None,
         };
         self.revise_file_with(actor, &edit, |_, _| Ok(()))
     }
@@ -594,9 +633,67 @@ impl Store {
         edit: impl FnOnce(&mut FileDraft, &WriteContext<'_>) -> Result<(), Error>,
     ) -> Result<Renamed, Error> {
         let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
+        self.revise_file_locked(actor, request, edit)
+    }
+
+    /// Whether [`Store::remove_file_key_locked`] with these would be
+    /// refused: every check it makes, writing nothing. The caller holds the
+    /// write lock.
+    pub(super) fn check_file_key_removal(
+        &self,
+        actor: &Actor,
+        (id, file): (&str, &str),
+        key: &str,
+    ) -> Result<(), Error> {
+        let guard = self.key_guard_for(id)?;
+        let now = self.now();
+        let request = FileEdit::key_removal((id, file), None);
+        let (mut row, _, file, mut draft) =
+            checked_file(&self.conn, &self.paths.home, &request, &parse_id(id)?)?;
+        let before = draft.extra.clone();
+        let vars = WriteContext {
+            actor,
+            now: &now,
+            keys: guard.as_ref(),
+            restore_keys: None,
+        };
+        draft.set(&Fields::new(), &[key.to_owned()], "front_matter", &vars)?;
+        if let Some(guard) = &guard {
+            guard.check(&row.doc_type, Some(&file.path), &before, &draft.extra, None)?;
+        }
+        row.revision += 1;
+        render(&row, &file, actor, &now, &draft, &self.settings)?;
+        Ok(())
+    }
+
+    /// Removes `key` from the front matter of sub-file `file` in one
+    /// revision, whatever revision it is at. The caller holds the write
+    /// lock.
+    pub(super) fn remove_file_key_locked(
+        &mut self,
+        actor: &Actor,
+        (id, file): (&str, &str),
+        key: &str,
+        summary: &str,
+    ) -> Result<Changed, Error> {
+        let request = FileEdit::key_removal((id, file), tidy_line(Some(summary)));
+        self.revise_file_locked(actor, &request, |draft, vars| {
+            draft.set(&Fields::new(), &[key.to_owned()], "front_matter", vars)
+        })
+        .map(|renamed| renamed.changed)
+    }
+
+    /// [`Store::revise_file_with`] while the caller holds the write lock.
+    fn revise_file_locked(
+        &mut self,
+        actor: &Actor,
+        request: &FileEdit<'_>,
+        edit: impl FnOnce(&mut FileDraft, &WriteContext<'_>) -> Result<(), Error>,
+    ) -> Result<Renamed, Error> {
         // Under the write lock (JD-124 AMD01-REQ-06).
         let guard = self.key_guard_for(request.id)?;
         let id = parse_id(request.id)?;
+        let named = self.named_approval(request.id, request.approval)?;
         let at = self.clock.now();
         let now = crate::clock::format_timestamp(at);
         let short_forms = request
@@ -631,6 +728,7 @@ impl Store {
         if let Some(guard) = &guard {
             guard.check(&row.doc_type, Some(&file.path), &before, &draft.extra, None)?;
         }
+        let decided = request.stated(named.as_ref(), &file.path, &before, &draft.extra)?;
         let (own, others) = match &from {
             Some(old) if request.relink => {
                 let renamed = RenamedFile::new(&row, &live, (old, &file.path), short_forms);
@@ -682,15 +780,16 @@ impl Store {
         if old_vault != new_vault {
             remove_empty_dirs(home, &row, &old_vault);
         }
+        let changed = Changed {
+            id: row.id,
+            revision: row.revision,
+            path: new_vault,
+            file: Some(file.path),
+            front_matter: fields,
+            warnings: super::key_files::warnings_of(guard.as_ref()),
+        };
         Ok(Renamed {
-            changed: Changed {
-                id: row.id,
-                revision: row.revision,
-                path: new_vault,
-                file: Some(file.path),
-                front_matter: fields,
-                warnings: super::key_files::warnings_of(guard.as_ref()),
-            },
+            changed: self.with_stated(actor, changed, &decided),
             relinked: relink::refreshed(relinked),
         })
     }
@@ -744,7 +843,7 @@ impl Store {
             let mut future = converted_row(&tx, &paths.home, &row)?;
             let planned = plan_writes(&paths.home, settings, &future, &[], request, &vars)?;
             future.revision += 2;
-            for (file, draft) in &planned {
+            for Planned { file, draft, .. } in &planned {
                 render(&future, file, actor, &now, draft, settings)?;
             }
             drop(tx);
@@ -758,7 +857,14 @@ impl Store {
 
         bump(&tx, &mut row, actor, &now)?;
         let mut rendered = Vec::with_capacity(planned.len());
-        for (file, draft) in planned {
+        let mut decided = Vec::new();
+        for Planned {
+            file,
+            draft,
+            stated,
+        } in planned
+        {
+            decided.extend(stated);
             let text = render(&row, &file, actor, &now, &draft, settings)?;
             rendered.push((file, text));
         }
@@ -793,10 +899,7 @@ impl Store {
             vaults.push(vault);
         }
         let summary =
-            tidy_line(request.summary.as_deref()).unwrap_or_else(|| match written.len() {
-                1 => "1 file".to_owned(),
-                n => format!("{n} files"),
-            });
+            tidy_line(request.summary.as_deref()).unwrap_or_else(|| files_summary(written.len()));
         let changed: Vec<&str> = vaults.iter().map(String::as_str).collect();
         let commit = Change {
             row: &row,
@@ -809,11 +912,13 @@ impl Store {
             stamped: false,
         };
         finish(tx, history.as_ref(), journal, &commit)?;
+        let mut warnings = super::key_files::warnings_of(guard.as_ref());
+        warnings.extend(self.record_stated(actor, (&row.id, row.revision), &decided));
         Ok(WrittenFiles {
             id: row.id,
             revision: row.revision,
             files: written,
-            warnings: super::key_files::warnings_of(guard.as_ref()),
+            warnings,
         })
     }
 }
@@ -938,6 +1043,22 @@ fn write_moved(
     }
 }
 
+/// The commit summary of `count` files written together without one.
+fn files_summary(count: usize) -> String {
+    match count {
+        1 => "1 file".to_owned(),
+        n => format!("{n} files"),
+    }
+}
+
+/// One file [`Store::write_files`] will write.
+struct Planned {
+    file: FileRow,
+    draft: FileDraft,
+    /// The approvals its front matter states (JD-173 D-16).
+    stated: Vec<Stated>,
+}
+
 /// Checks every entry of a [`Store::write_files`] request and returns the
 /// files that change with their new drafts, in the order given. New files
 /// have row ID 0.
@@ -948,7 +1069,7 @@ fn plan_writes(
     live: &[FileRow],
     request: &WriteFiles,
     vars: &WriteContext<'_>,
-) -> Result<Vec<(FileRow, FileDraft)>, Error> {
+) -> Result<Vec<Planned>, Error> {
     if request.files.is_empty() || request.files.len() as u64 > settings.max_files {
         return Err(Error::invalid(
             "files",
@@ -1025,20 +1146,15 @@ fn plan_writes(
         }
         entry.content.clone_into(&mut draft.body);
         if before.as_ref() != Some(&draft) {
-            planned.push((file, draft));
+            let was = (file.id != 0).then_some(&before_keys);
+            planned.push(Planned {
+                stated: stated_in_file(&file.path, &entry.front_matter, was, &draft.extra),
+                file,
+                draft,
+            });
         }
     }
-    if live.len() as u64 + new_files > settings.max_files {
-        return Err(Error::invalid(
-            "documents.max_files",
-            format!(
-                "{} has {} files besides its main file; {new_files} more would pass the limit of {}",
-                row.id,
-                live.len(),
-                settings.max_files
-            ),
-        ));
-    }
+    check_file_count(row, live, new_files, settings)?;
     if planned.is_empty() {
         return Err(Error::invalid(
             "files",
@@ -1046,6 +1162,27 @@ fn plan_writes(
         ));
     }
     Ok(planned)
+}
+
+/// Refuses `new_files` more files than `row` may have.
+fn check_file_count(
+    row: &DocumentRow,
+    live: &[FileRow],
+    new_files: u64,
+    settings: &Settings,
+) -> Result<(), Error> {
+    if live.len() as u64 + new_files <= settings.max_files {
+        return Ok(());
+    }
+    Err(Error::invalid(
+        "documents.max_files",
+        format!(
+            "{} has {} files besides its main file; {new_files} more would pass the limit of {}",
+            row.id,
+            live.len(),
+            settings.max_files
+        ),
+    ))
 }
 
 /// A row for a new sub-file of `row` at `path`, filled in by [`save`].
