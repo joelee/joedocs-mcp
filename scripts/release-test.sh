@@ -425,7 +425,7 @@ check "no runner on any attempt stops after 3 attempts" \
 # 8. A real failure beside a no-runner job: no re-run.
 new_case real-failure
 answer ci "100|completed|failure|1|$ci_url"
-printf 'true|just ci (macos-15)\nfalse|just ci (ubuntu-24.04)\n' >"$FAKE/jobs-100"
+printf 'true|just docker-test\nfalse|just ci (ubuntu-24.04)\n' >"$FAKE/jobs-100"
 run_release "$tag"
 check "a job that ran and failed is not re-run" \
     '[ $status = 1 ] && [ "$(calls "run rerun")" = 0 ] && grep -q "ended as \"failure\"" "$case_dir/out" && ! tagged'
@@ -709,15 +709,6 @@ check "a stall at the last attempt offers nothing and cancels nothing" \
 stall_limit=""
 answers=""
 
-# 32. main's CI: only macOS had no runner (its `just ci result` let it
-# through): no re-run; the release goes on with a warning.
-new_case main-ci-macos-no-runner
-answer ci "100|completed|failure|1|$ci_url"
-answer jobs-100 "true|just ci (macos-15)"
-run_release "$tag"
-check "main's CI with only macOS lacking a runner goes on, with a warning" \
-    '[ $status = 0 ] && [ "$(calls "run rerun")" = 0 ] && grep -q "no runner picked up just ci (macos-15) on CI for origin/main" "$case_dir/out" && tagged && grep -q "the Release run succeeded" "$case_dir/out"'
-
 # 33. The Release run: the macOS binary had no runner, and the Release gate
 # let it through: the run asks for the approvals, is approved twice, and
 # ends as a failure for that job alone. The release is out without the
@@ -757,7 +748,7 @@ printf 'true|Container image (build and smoke test)\npassed|Release gate\n' >"$F
 answer state-900.2 "completed|success|2"
 answer jobs-900.2 ""
 run_release "$tag"
-check "the gate lets through only the macOS jobs" \
+check "the gate lets through only the macOS binary" \
     '[ $status = 0 ] && [ "$(calls "run rerun 900")" = 1 ] && ! grep -q "without the macOS archive" "$case_dir/out"'
 
 # 36. A failed run left from an earlier push of the same tag name (the tag

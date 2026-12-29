@@ -1,7 +1,7 @@
-//! `scripts/runner-gate.sh`, the judge behind ci.yml's `just ci result`
-//! and release.yml's `Release gate`: a job GitHub had no runner for (cancelled
-//! with no step run and no runner named) may be let through with a warning;
-//! a job that ran and failed never is.
+//! `scripts/runner-gate.sh`, the judge behind release.yml's `Release gate`: a
+//! job GitHub had no runner for (cancelled with no step run and no runner
+//! named) may be let through with a warning; a job that ran and failed never
+//! is.
 
 use std::path::Path;
 use std::process::Command;
@@ -67,7 +67,7 @@ fn gate(jobs: &[String], args: &[&str]) -> TestResult<Gate> {
 }
 
 const LINUX: &str = "just ci (ubuntu-24.04)";
-const MACOS: &str = "just ci (macos-15)";
+const MACOS: &str = "Binary (aarch64-apple-darwin)";
 
 #[test]
 fn every_named_job_passed() -> TestResult<()> {
@@ -176,10 +176,7 @@ fn a_named_job_missing_from_the_run_fails() -> TestResult<()> {
 fn a_calling_workflows_prefix_matches() -> TestResult<()> {
     // release.yml calls ci.yml, so its jobs are named "CI / just ci (...)".
     let result = gate(
-        &[
-            passed(&format!("CI / {LINUX}")),
-            no_runner(&format!("CI / {MACOS}")),
-        ],
+        &[passed(&format!("CI / {LINUX}")), no_runner(MACOS)],
         &["--require", LINUX, "--may-lack-runner", MACOS],
     )?;
     assert_eq!(result.status, 0, "{}", result.stdout);

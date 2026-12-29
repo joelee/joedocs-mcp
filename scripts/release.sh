@@ -253,11 +253,10 @@ unsuccessful_jobs() {
             else empty end' \
         2>/dev/null
 }
-# The Release run's jobs its gate (release.yml, Release gate) may let
-# through when no runner picked them up: GitHub's macOS arm64 runners are
-# often short.
-soft_release_jobs='Binary (aarch64-apple-darwin)
-CI / just ci (macos-15)'
+# The Release run's jobs, one a line, its gate (release.yml, Release gate)
+# may let through when no runner picked them up: GitHub's macOS arm64 runners
+# are often short.
+soft_release_jobs='Binary (aarch64-apple-darwin)'
 # Splits $1, the Release run's unsuccessful_jobs lines, into $failed and
 # $accepted. When the gate passed, the jobs it let through with no runner go
 # to $accepted. When it failed beside jobs no runner picked up, its failure
@@ -361,14 +360,6 @@ if [ -n "$remote_main" ]; then
         fi
         if ! failed=$(unsuccessful_jobs "$ci_id"); then
             fail "CI" "CI on origin/main's head $short ended as \"${ci_conclusion:-no conclusion}\", and its jobs could not be read: $ci_url. Run \`just release $tag\` again when it passes."
-            break
-        fi
-        # macOS alone with no runner: ci.yml's `just ci result` let it
-        # through, as the Release run's gate does (macOS is optional).
-        if [ "$failed" = "true|just ci (macos-15)" ]; then
-            echo "release: warning: no runner picked up just ci (macos-15) on CI for origin/main's head $short ($ci_url); macOS is optional, so the release goes on" >&2
-            pass "CI succeeded on $remote_main, but for macOS, which had no runner"
-            ci_passed=true
             break
         fi
         if no_runner_only "$failed"; then

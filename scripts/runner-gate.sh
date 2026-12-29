@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
-# Judges a workflow run's jobs for a gate job (ci.yml's `just ci result`,
-# release.yml's `Release gate`), so that a job GitHub had no runner for need
-# not block what follows it.
+# Judges a workflow run's jobs for release.yml's `Release gate`, so that a
+# job GitHub had no runner for need not block what follows it.
 #
 #   scripts/runner-gate.sh JOBS.json [--require NAME]... [--may-lack-runner NAME]...
 #
 # JOBS.json is the run's jobs as `gh api repos/R/actions/runs/ID/jobs`
 # returns them (the latest attempt of each). NAME matches a job's name, or
-# its name after a calling workflow's prefix ("CI / just ci (macos-15)"
-# matches "just ci (macos-15)"). Each named job must be in the run:
+# its name after a calling workflow's prefix ("CI / just docker-test"
+# matches "just docker-test"). Each named job must be in the run:
 #
 #   --require          it succeeded;
 #   --may-lack-runner  it succeeded, or no runner picked it up: GitHub

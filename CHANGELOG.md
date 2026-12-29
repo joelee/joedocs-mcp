@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- **A release no longer waits for the macOS tests.** They run daily on the newest commit instead, because GitHub often has no Mac free, and one missing Mac made the whole CI run, and its badge, show as failed. Each release still builds its macOS (Apple silicon) archive on a Mac.
+
 ## [0.7.9] - 2026-12-29
 
 Approve in the web interface. An agent asks for an approval on a document, and you approve it or send feedback on a page, with a fresh code from your authenticator. JoeDocs keeps a record of each approval that no agent can write in your place, and shows them in a tab of their own. Approving in the agent's chat works as before, and is recorded too. The index is not rebuilt, but the database moves to version 19, so going back to 0.7.8 needs the backup: see [0.7.8 to 0.7.9](docs/upgrading.md#078-to-079).

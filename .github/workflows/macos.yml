@@ -1,0 +1,128 @@
+# Runs `just ci` (see AGENTS.md) on macOS, for the newest commit on main,
+# once a day and by hand. It is apart from ci.yml because GitHub's macOS
+# arm64 runners are often short: a job no hosted runner takes is cancelled
+# after about 15 minutes, which fails the whole run. Here that is one red run
+# of this workflow, and the next day tries again; in ci.yml it would turn
+# the README's badge red. Nothing waits for this workflow: no pull request,
+# merge or release (the maintainer, 2026-12-29).
+#
+# A daily run does nothing when the commit has already passed here. A run by
+# hand always tests:
+#
+#   gh workflow run macos.yml
+#
+# A pull request that changes this file runs it too, as a check that is not
+# required. The tools are the ones ci.yml pins (tests/ci_workflows.rs).
+name: macOS
+
+on:
+  schedule:
+    - cron: "43 5 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/macos.yml]
+
+permissions:
+  contents: read
+
+# A second run on the same commit waits, then finds the first one's result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  NEXTEST_PROFILE: ci
+  TOOLS: just@1.59.0,cargo-nextest@0.9.145,cargo-llvm-cov@0.9.1,cargo-deny@0.20.2
+  GITLEAKS_VERSION: 8.30.1
+  ACTIONLINT_VERSION: 1.7.12
+
+jobs:
+  check:
+    name: Whether this commit has passed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      passed: ${{ steps.check.outputs.passed }}
+    steps:
+      - name: Look for a run of this workflow that succeeded on this commit
+        id: check
+        env:
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          passed=false
+          if [ "$EVENT" = schedule ]; then
+            runs="$(gh api "repos/$REPO/actions/workflows/macos.yml/runs?head_sha=$SHA&status=success&per_page=1" --jq .total_count)"
+            if [ "$runs" -gt 0 ]; then
+              passed=true
+              echo "\`$SHA\` has passed on macOS already: nothing to do." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          echo "passed=$passed" >> "$GITHUB_OUTPUT"
+
+  ci:
+    name: just ci (macos-15)
+    needs: check
+    if: ${{ needs.check.outputs.passed == 'false' }}
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # gitleaks scans the whole history.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: ${{ env.TOOLS }}
+
+      - name: Install gitleaks
+        env:
+          ASSET: darwin_arm64
+          SHA256: b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5
+        run: |
+          archive="gitleaks_${GITLEAKS_VERSION}_${ASSET}.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          echo "$SHA256  $RUNNER_TEMP/$archive" | shasum -a 256 -c -
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$HOME/.local/bin" gitleaks
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # taiki-e/install-action has no actionlint manifest, so download the
+      # release and check it like gitleaks.
+      - name: Install actionlint
+        env:
+          ASSET: darwin_arm64
+          SHA256: aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f
+        run: |
+          archive="actionlint_${ACTIONLINT_VERSION}_${ASSET}.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${archive}"
+          echo "$SHA256  $RUNNER_TEMP/$archive" | shasum -a 256 -c -
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$HOME/.local/bin" actionlint
+
+      - name: just ci
+        run: just ci
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-macos-15
+          path: target/**/nextest/ci/junit.xml
+          if-no-files-found: ignore

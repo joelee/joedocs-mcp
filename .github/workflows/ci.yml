@@ -1,6 +1,8 @@
-# Runs the same gate as `just ci` (see AGENTS.md) on Linux and macOS, plus
-# the Docker Compose deployment tests. Actions and tools are pinned; bump
-# them deliberately (Dependabot proposes action updates).
+# Runs the same gate as `just ci` (see AGENTS.md) on Linux, plus the Docker
+# Compose deployment tests and the browser tests. The README's badge shows
+# this workflow, so no job here waits for a macOS runner: macos.yml runs
+# `just ci` on macOS. Actions and tools are pinned; bump them deliberately
+# (Dependabot proposes action updates), the tools in macos.yml too.
 name: CI
 
 on:
@@ -29,23 +31,10 @@ env:
 
 jobs:
   ci:
-    name: just ci (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    # The main ruleset and release.yml's Release gate know it by this name.
+    name: just ci (ubuntu-24.04)
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            gitleaks_asset: linux_x64
-            gitleaks_sha256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-            actionlint_asset: linux_amd64
-            actionlint_sha256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
-          - os: macos-15
-            gitleaks_asset: darwin_arm64
-            gitleaks_sha256: b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5
-            actionlint_asset: darwin_arm64
-            actionlint_sha256: aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -66,8 +55,8 @@ jobs:
 
       - name: Install gitleaks
         env:
-          ASSET: ${{ matrix.gitleaks_asset }}
-          SHA256: ${{ matrix.gitleaks_sha256 }}
+          ASSET: linux_x64
+          SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
         run: |
           archive="gitleaks_${GITLEAKS_VERSION}_${ASSET}.tar.gz"
           curl -sSfL -o "$RUNNER_TEMP/$archive" \
@@ -81,8 +70,8 @@ jobs:
       # release and check it like gitleaks.
       - name: Install actionlint
         env:
-          ASSET: ${{ matrix.actionlint_asset }}
-          SHA256: ${{ matrix.actionlint_sha256 }}
+          ASSET: linux_amd64
+          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
         run: |
           archive="actionlint_${ACTIONLINT_VERSION}_${ASSET}.tar.gz"
           curl -sSfL -o "$RUNNER_TEMP/$archive" \
@@ -98,40 +87,9 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: junit-${{ matrix.os }}
+          name: junit-ubuntu-24.04
           path: target/**/nextest/ci/junit.xml
           if-no-files-found: ignore
-
-  # The check the main ruleset requires instead of `just ci (macos-15)`.
-  # GitHub's macOS arm64 runners are often short: a job no hosted runner
-  # takes is cancelled after about 15 minutes, with no step run. This passes
-  # when Linux passed and macOS passed or got no runner, which gives a
-  # warning; a macOS job that ran and failed fails it. release.yml's Release
-  # gate treats macOS the same way.
-  result:
-    name: just ci result
-    needs: ci
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Linux passed; macOS passed or had no runner
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-        run: |
-          gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" > "$RUNNER_TEMP/jobs.json"
-          scripts/runner-gate.sh "$RUNNER_TEMP/jobs.json" \
-            --require "just ci (ubuntu-24.04)" \
-            --may-lack-runner "just ci (macos-15)"
 
   docker:
     name: just docker-test
