@@ -901,8 +901,9 @@ fn the_planner_names_the_approval_it_records() -> TestResult<()> {
     Ok(())
 }
 
-/// JD-173 AMD01-REQ-07: whose feedback is enough to revise a draft, wherever
-/// a text says what may change one.
+/// JD-173 AMD01-REQ-07 and AMD02-REQ-03: whose feedback is enough to revise
+/// a draft, and that an edited one is not, wherever a text says what may
+/// change one.
 #[test]
 fn feedback_is_acted_on_by_the_role_of_its_sender() -> TestResult<()> {
     let planner = skill("joedocs-planner")?;
@@ -910,27 +911,38 @@ fn feedback_is_acted_on_by_the_role_of_its_sender() -> TestResult<()> {
     let mut missing = Vec::new();
     for (name, text, heading, phrase) in [
         ("planner", &planner, "## Comments", "`answered_role`"),
-        ("planner", &planner, "## Comments", "**`admin`:**"),
         (
             "planner",
             &planner,
             "## Comments",
-            "**`writer`, or no role:**",
+            "**`admin`, and no `edited_at`:**",
+        ),
+        (
+            "planner",
+            &planner,
+            "## Comments",
+            "**`writer`, no role, or an `edited_at`:**",
         ),
         (
             "planner",
             &planner,
             "## Following a document",
-            "an admin's feedback",
+            "an admin's unedited feedback",
         ),
         (
             "planner",
             &planner,
             "## Revising a draft",
-            "an admin's feedback",
+            "an admin's unedited feedback",
         ),
-        ("planner", &planner, "## Amendments", "an admin's feedback"),
+        (
+            "planner",
+            &planner,
+            "## Amendments",
+            "an admin's unedited feedback",
+        ),
         ("agents", &agents, "### Comments", "`answered_role`"),
+        ("agents", &agents, "### Comments", "`edited_at`"),
     ] {
         let section = section(text, heading).ok_or(format!("{name}: no section {heading}"))?;
         if !collapse_whitespace(&section).contains(phrase) {

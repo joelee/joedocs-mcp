@@ -516,6 +516,48 @@ fn feedback_records_the_role_of_who_sent_it() {
     assert_eq!(fx.store.check().unwrap().problems(), 0);
 }
 
+/// The other way round (JD-174 R2-MED-01): who was an admin may rewrite the
+/// feedback as a writer. It keeps the role it was sent with, so what tells
+/// a reader is that it was edited.
+#[test]
+fn feedback_edited_by_a_former_admin_says_that_it_was_edited() {
+    let (mut fx, _) = asked();
+    let alice = person(&fx, "alice");
+    for request in [shown(None), shown(Some(AMENDMENT))] {
+        fx.store
+            .send_feedback(&alice, &request, "Split step 2.")
+            .unwrap();
+    }
+    // The store keeps one global admin.
+    fx.store.set_user_role("wendy", GlobalRole::Admin).unwrap();
+    fx.store.set_user_role("alice", GlobalRole::Writer).unwrap();
+    fx.store
+        .edit_comment(&alice, "JD-1-1", "Drop step 2.")
+        .unwrap();
+    let request = CommentsRequest {
+        document_id: "JD-1",
+        since: 0,
+        start: 1,
+        limit: 50,
+    };
+    let listed = fx.store.list_comments(&request).unwrap().comments;
+    let listed: Vec<_> = listed
+        .iter()
+        .map(|c| {
+            let role = c.answered_role.as_deref();
+            (c.content.as_deref(), role, c.row.edited_by.as_deref())
+        })
+        .collect();
+    let admin = Some("admin");
+    assert_eq!(
+        listed,
+        [
+            (Some("Drop step 2."), admin, Some("alice")),
+            (Some("Split step 2."), admin, None)
+        ]
+    );
+}
+
 /// What a key records of JD-1-A1, as STEP-03 writes it.
 fn repeated_by_a_key(fx: &mut Fixture) {
     let first = rows(fx)[0].clone();
