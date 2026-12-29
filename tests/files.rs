@@ -1535,6 +1535,71 @@ fn diffs_cover_one_file_or_every_file_that_changed() {
     assert_eq!(single.files, Vec::<String>::new());
 }
 
+/// JD-174 R2-MED-03: `file` is the file's path at `to`. A name it has no
+/// longer is not found there, whichever way the comparison goes.
+#[test]
+fn a_file_is_compared_by_its_name_at_the_later_side_only() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    roadmap_with_history(&mut store).unwrap();
+    let refused = |file: &str, from: u64, to: Option<u64>| {
+        let error = store.diff_file("JD-1", file, from, to, 3).unwrap_err();
+        assert!(matches!(error, Error::FileNotFound { .. }), "{error:?}");
+        error.to_string()
+    };
+    for to in [Some(5), Some(7), None] {
+        let error = refused("notes", 3, to);
+        let at = format!("no file notes at revision {}", to.unwrap_or(7));
+        assert!(error.contains(&at), "{error}");
+    }
+    // Nor is a name it did not have yet, nor one no file ever had.
+    assert!(refused("n2", 3, Some(4)).contains("n2 at revision 4"));
+    refused("never", 3, Some(7));
+    // Its name then works, before the rename and backwards over it.
+    let headed = |file: &str, from: u64, to: u64, head: &str, line: &str| {
+        let diff = store.diff_file("JD-1", file, from, Some(to), 0).unwrap();
+        assert!(diff.diff.starts_with(head), "{}", diff.diff);
+        assert!(diff.diff.contains(line), "{}", diff.diff);
+        assert_eq!(diff.files, [file]);
+    };
+    let heads = [
+        "--- JD-1 revision 3: notes\n+++ JD-1 revision 4: notes\n",
+        "--- JD-1 revision 7: n2\n+++ JD-1 revision 3: notes\n",
+        "--- JD-1 revision 7: n2\n+++ JD-1 revision 5: n2\n",
+    ];
+    headed("notes", 3, 4, heads[0], "+later\n");
+    headed("notes", 7, 3, heads[1], "-last\n");
+    headed("n2", 7, 5, heads[2], "-last\n");
+    // Its history still opens by the name it had.
+    let old = store.history_file("JD-1", "notes", 1, 50).unwrap();
+    let old: Vec<u64> = old.revisions.iter().map(|r| r.revision).collect();
+    assert_eq!(old, [4, 3]);
+
+    // Archived, it is at neither side of a comparison that needs it there.
+    let gone = store
+        .archive_file(&actor(), "JD-1", "n2", None, None)
+        .unwrap()
+        .revision;
+    let later = store
+        .append(&actor(), "JD-1", "More.\n", None, None)
+        .unwrap()
+        .revision;
+    for (file, from, to) in [("n2", 5, later), ("n2", later, 7), ("n2", gone, 7)] {
+        let error = store
+            .diff_file("JD-1", file, from, Some(to), 3)
+            .unwrap_err();
+        assert!(matches!(error, Error::FileNotFound { .. }), "{error:?}");
+    }
+    // Restored under its first name, it is followed there from the second.
+    store.restore_file(&actor(), "JD-1", "notes", 4).unwrap();
+    let back = store.diff_file("JD-1", "notes", 7, None, 0).unwrap();
+    let head = format!(
+        "--- JD-1 revision 7: n2\n+++ JD-1 revision {}: notes\n",
+        later + 1
+    );
+    assert!(back.diff.starts_with(&head), "{}", back.diff);
+}
+
 // --- Search over sub-files (STEP-09) ----------------------------------------
 
 fn search(

@@ -121,9 +121,17 @@ impl FileHistory {
     /// The path now of the file that was at `path` at `revision`, or the
     /// revision at which it left the document.
     pub(super) fn now(&self, path: &str, revision: u64) -> Result<&str, u64> {
+        self.followed(path, revision, u64::MAX)
+    }
+
+    /// The path at revision `then`, earlier or later, of the file that is
+    /// at `path` at `revision`, or the revision at which it had left the
+    /// document by then: the one asked about when it was not there at all.
+    pub(super) fn followed(&self, path: &str, revision: u64, then: u64) -> Result<&str, u64> {
         let (file, _) = self.at(&path.to_lowercase(), revision).ok_or(revision)?;
-        let last = self.steps.iter().rev().find(|step| step.file == file);
-        let last = &last.ok_or(revision)?.change;
+        let mut steps = self.steps.iter().rev();
+        let last = steps.find(|step| step.file == file && step.change.revision <= then);
+        let last = &last.ok_or(then)?.change;
         if last.change == FileChange::Removed {
             Err(last.revision)
         } else {
@@ -131,15 +139,11 @@ impl FileHistory {
         }
     }
 
-    /// The changes up to revision `upto` of the file last named `key`
-    /// (case-folded) by then, one per revision, newest first; none when no
-    /// file was. A file that left the document has its history too.
-    pub(super) fn back_from(&self, key: &str, upto: u64) -> Vec<RevisionFileRow> {
-        let Some(last) = self
-            .steps
-            .iter()
-            .rposition(|step| step.change.revision <= upto && step.is_at(key))
-        else {
+    /// The changes of the file last named `key` (case-folded) up to when it
+    /// was last named so, one per revision, newest first; none when no file
+    /// was. A file that left the document has its history too.
+    pub(super) fn back_from(&self, key: &str) -> Vec<RevisionFileRow> {
+        let Some(last) = self.steps.iter().rposition(|step| step.is_at(key)) else {
             return Vec::new();
         };
         let file = self.steps[last].file;

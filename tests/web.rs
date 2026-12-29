@@ -2789,6 +2789,19 @@ async fn diffs_mark_the_lines_the_command_line_shows() -> TestResult<()> {
         "the store's message: {}",
         missing.body
     );
+    // By the name it had before its rename at revision 4 (JD-174 R2-MED-03).
+    let renamed = server
+        .get(
+            "/admin/documents/JD-3/diff?from=2&to=4&file=items%2Fone",
+            Some(&cookie),
+        )
+        .await?;
+    assert_eq!(renamed.status, 404, "{}", renamed.body);
+    assert!(
+        renamed.body.contains("no file items/one at revision 4"),
+        "{}",
+        renamed.body
+    );
     let no_from = server
         .get("/admin/documents/JD-1/diff", Some(&cookie))
         .await?;

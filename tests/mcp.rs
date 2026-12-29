@@ -989,6 +989,50 @@ async fn file_history_and_diffs_round_trip() {
     server.stop().await.unwrap();
 }
 
+/// JD-174 R2-MED-03: a file is compared by its name at `to`. By one it has
+/// no longer it is `not_found`, never `internal`.
+#[tokio::test]
+async fn a_diff_by_a_files_old_name_is_not_found() -> TestResult<()> {
+    let server = start().await?;
+    let client = server.client(&server.writer).await?;
+    let new = json!({"project": "joedocs", "title": "Roadmap", "content": "x\n"});
+    ok(&client, "new_document", new).await?;
+    for (tool, mut args) in [
+        ("new_document_file", json!({"file": "a", "content": "a\n"})),
+        (
+            "append_to_document",
+            json!({"file": "a", "content": "more"}),
+        ),
+        ("rename_document", json!({"file": "a", "new_file": "b"})),
+    ] {
+        args["document_id"] = json!("JD-1");
+        ok(&client, tool, args).await?;
+    }
+    for args in [
+        json!({"document_id": "JD-1", "file": "a", "from": 2}),
+        json!({"document_id": "JD-1", "file": "a", "from": 2, "to": 4}),
+        json!({"document_id": "JD-1", "file": "b", "from": 4, "to": 3}),
+    ] {
+        let refused = error(&client, "diff_document", args.clone()).await?;
+        assert_eq!(refused["code"], "not_found", "{args}: {refused}");
+        assert_eq!(refused["file"], args["file"], "{args}: {refused}");
+    }
+    // By its name at `to` it is followed, forwards too.
+    for (args, line) in [
+        (json!({"file": "a", "from": 2, "to": 3}), "+more"),
+        (json!({"file": "b", "from": 2}), "+more"),
+        (json!({"file": "a", "from": 4, "to": 2}), "-more"),
+    ] {
+        let mut args = args;
+        args["document_id"] = json!("JD-1");
+        let diff = ok(&client, "diff_document", args).await?;
+        let text = diff["diff"].as_str().ok_or("no diff")?;
+        assert!(text.contains(line), "{diff}");
+    }
+    client.cancel().await?;
+    server.stop().await
+}
+
 /// The refusals of the file round trip, on JD-1 at revision 8 with file
 /// `a` last changed at revision 6.
 async fn file_refusals(client: &Client) -> TestResult<()> {
