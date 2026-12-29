@@ -148,7 +148,7 @@ A failed tool call is a result with `isError: true` and `structuredContent.error
 | Code | Meaning |
 | --- | --- |
 | `invalid_argument` | A parameter is wrong; `field` names it. A front matter key or value the [key list](documents.md#front-matter-keys) does not allow (0.7.0) gives `field: "front_matter"` and `key`, the first key at fault, and the message names every problem; when the key is an old name, `use` names the key to write instead. |
-| `not_found` | No such project, document or comment, or the key has no grant on it (the two look the same, so nothing leaks). For `get_skill` (0.7.4), no skill has that name; `skill` names it. For `approval` of `change_document_front_matter` (0.7.9), the document has no such record; `approval_id` names it. |
+| `not_found` | No such project, document or comment, or the key has no grant on it (the two look the same, so nothing leaks). For a file that the document does not have, at the revision asked for, `document_id` and `file` name it. For `get_skill` (0.7.4), no skill has that name; `skill` names it. For `approval` of `change_document_front_matter` (0.7.9), the document has no such record; `approval_id` names it. |
 | `archived` | The document is archived, or (0.7.2) the comment is removed. |
 | `already_exists` | The name or title is taken. |
 | `conflict` | `expected_revision` is stale; `current_revision` says what to read and merge. For a file of a multi-file document, `file` and `file_revision` say which file changed and when; for a project's own files (`update_project`), `project` names it. For `get_skill` (0.7.4), the skill's `digest` is not the one given: `skill` names it and `current_digest` is its digest now. |

@@ -23,13 +23,14 @@ Approve in the web interface. An agent asks for an approval on a document, and y
 
 ### Changed
 
-- **The skills ask on the page** (JD-173): the planner asks for each plan, amendment and sign-off with `approval_requested`, and marks a plan approved when it finds your approval of that very text, without a word in the chat. The builder checks the approval's record at the start, when it resumes and before each commit. It asks you when an agent recorded an approval again after you had withdrawn yours. The planner revises a draft on a project admin's feedback, and asks you first about a writer's. A project's `AGENTS.md` may say that only approvals in the web interface count, for plans from before 0.7.9 too. Both skills need a server with 0.7.9.
+- **The skills ask on the page** (JD-173): the planner asks for each plan, amendment and sign-off with `approval_requested`, and marks a plan approved when it finds your approval of that very text, without a word in the chat. The builder checks the approval's record at the start, when it resumes and before each commit. It asks you when an agent recorded an approval again after you had withdrawn yours. The planner revises a draft on a project admin's feedback, and asks you first about a writer's, or one that was edited after it was sent. A project's `AGENTS.md` may say that only approvals in the web interface count, for plans from before 0.7.9 too. Both skills need a server with 0.7.9.
 - **"On this page" lists heading levels 1 to 3** (JD-173), on documents and skills. Links to the deeper headings still work.
 
 ### Fixed
 
 - "On this page" shows which heading belongs to which (JD-171): each level starts one step further in, from the page's highest. Levels 1 and 2 looked the same, and so did 4 to 6.
-- A file's history and changes go on before an archive and its restore (JD-173): `get_document_history` and `diff_document` with `file`, `joedocs history` and the History tab. They began at the restore.
+- A file's history and changes go on before an archive and its restore (JD-173): `get_document_history` and `diff_document` with `file`, `joedocs history` and the History tab. They began at the restore. A revision from before the archive can be restored too, with Restore on the History tab or `joedocs document restore-file`, also when the whole document was archived and brought back. It was refused, as if another file had the name.
+- `diff_document` and `joedocs diff` compare one file backwards over a rename (JD-173), from a later revision to an earlier one. It was `not_found`.
 - The [release signing guide](docs/release-signing.md#a-lost-key) says how to mark a lost signing key, and `just release-test` accepts it (JD-173). It refused the repository just as the guide told a maintainer to leave it.
 
 ## [0.7.8] - 2026-12-28
