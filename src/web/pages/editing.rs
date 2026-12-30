@@ -6,13 +6,14 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 
 use super::super::assets::{self, Urls};
+use super::super::markdown::escape;
 use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
 use super::document::{
     highlight_src, href, refused, render_markdown, render_project_file, with_pele_policy,
 };
 use super::upload::{Dialog, Place, Uploaded};
 use super::{Chrome, Section, actor, link};
-use crate::document::front_matter;
+use crate::document::{front_matter, questions};
 use crate::store::{self, Capability, DocumentInfo, ProjectFile, ProjectWrite, Store};
 
 /// One Markdown editor on a page (`templates/markdown_editor.html`,
@@ -31,6 +32,10 @@ pub(crate) struct Editor<'a> {
     pub(crate) project: &'a str,
     /// The document whose page the preview renders as, if it has one yet.
     pub(crate) document: Option<&'a str>,
+    /// Which document text a save replaces, so that the preview checks the
+    /// markers of its questions as the save will (JD-179 D-07); none for a
+    /// text that is no document's.
+    pub(crate) replaces: Option<Replaces<'a>>,
     /// Where the draft is kept in the browser ([`draft_key`], JD-141
     /// AMD01-D-01).
     pub(crate) draft: String,
@@ -54,6 +59,34 @@ pub(crate) struct Editor<'a> {
     pub(crate) required: bool,
     /// Whether the text area takes focus when the page opens.
     pub(crate) autofocus: bool,
+}
+
+/// The document text that an editor's text takes the place of.
+#[derive(Clone, Copy)]
+pub(crate) enum Replaces<'a> {
+    /// None: it is a new document's, or a new file's.
+    Nothing,
+    /// The stored text of the editor's document: of this file, or of the
+    /// main one.
+    Stored(Option<&'a str>),
+}
+
+impl<'a> Replaces<'a> {
+    /// As the editor's `data-checks` and the preview's `checks` say it.
+    pub(crate) const fn name(&self) -> &'static str {
+        match self {
+            Self::Nothing => "new",
+            Self::Stored(_) => "stored",
+        }
+    }
+
+    /// The file it names.
+    pub(crate) const fn file(&self) -> Option<&'a str> {
+        match self {
+            Self::Nothing => None,
+            Self::Stored(file) => *file,
+        }
+    }
 }
 
 /// The key `session`'s draft of the form posted to `action` is kept under
@@ -119,6 +152,7 @@ impl<'a> Editor<'a> {
             content,
             project,
             document: None,
+            replaces: None,
             draft,
             base: String::new(),
             origin: Origin::Stored,
@@ -133,6 +167,12 @@ impl<'a> Editor<'a> {
     /// The editor, its preview rendered as `document`'s page.
     pub(crate) const fn of_document(mut self, document: &'a str) -> Self {
         self.document = Some(document);
+        self
+    }
+
+    /// The editor of a document's text, which takes the place of `replaces`.
+    pub(crate) const fn replacing(mut self, replaces: Replaces<'a>) -> Self {
+        self.replaces = Some(replaces);
         self
     }
 
@@ -299,7 +339,9 @@ pub(crate) fn with_editor_policy(
 /// (and `file`) would render it, or, without a document, as `project`'s
 /// own files are, as an HTML fragment (JD-141 REQ-05). The create page may
 /// ask before a project is chosen: its wiki links are then unresolved
-/// (JD-159 AMD02-REQ-01). Audited only when refused.
+/// (JD-159 AMD02-REQ-01). With `checks`, `new` or `stored`, the text is a
+/// document's, and the preview starts with why a save will be refused, if it
+/// will ([`refusal_ahead`]). Audited only when refused.
 pub(crate) fn preview(
     store: &Store,
     state: &WebState,
@@ -365,7 +407,8 @@ pub(crate) fn preview(
         (None, project) => render_project_file(store, state, &session.view, project, content),
     };
     let highlight = highlight_src(&rendered);
-    let mut response = (StatusCode::OK, rendered.html).into_response();
+    let ahead = refusal_ahead(store, request, document, content);
+    let mut response = (StatusCode::OK, ahead + &rendered.html).into_response();
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_TYPE,
@@ -380,6 +423,34 @@ pub(crate) fn preview(
         headers.insert(HIGHLIGHT_SRC_HEADER, HeaderValue::from_static(src));
     }
     Ok(response)
+}
+
+/// Why saving `content` will be refused, as a notice, when a question's
+/// marker in it has a mistake that the text it replaces does not have
+/// (JD-179 D-07); else nothing. `document` was checked to be the person's to
+/// see.
+fn refusal_ahead(
+    store: &Store,
+    request: &WebRequest,
+    document: Option<&str>,
+    content: &str,
+) -> String {
+    let before = match (request.form("checks"), document) {
+        (Some("new"), _) => None,
+        (Some("stored"), Some(id)) => {
+            let file = request.form("file").filter(|f| !f.is_empty());
+            // A save finds out by itself that the file is gone.
+            latest(store, id, file).ok().map(|(_, _, body)| body)
+        }
+        _ => return String::new(),
+    };
+    match questions::check(before.as_deref(), &content.replace("\r\n", "\n")) {
+        Ok(()) => String::new(),
+        Err(refusal) => format!(
+            "<p class=\"notice error editor-mistake\">Saving this text will be refused: {}.</p>\n",
+            escape(&refusal.to_string())
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -579,6 +650,7 @@ fn edit_form_page(
         draft_key(session, &action, &variant),
     )
     .of_document(&document.id)
+    .replacing(Replaces::Stored(file))
     .based_on(form.revision.to_string())
     .diffs_at(link(
         &format!("/admin/documents/{}/diff", document.id),
@@ -983,6 +1055,7 @@ pub(crate) fn new_form_page(
         ),
     )
     .drafts_per_project(draft_key(session, "/admin/documents", "?project="))
+    .replacing(Replaces::Nothing)
     .optional()
     .unfocused()
     .refused(shown.refusal.is_some())
@@ -1181,6 +1254,7 @@ pub(crate) fn file_form_page(
         draft_key(session, &action, ""),
     )
     .of_document(&document.id)
+    .replacing(Replaces::Nothing)
     .optional()
     .unfocused()
     .refused(shown.refusal.is_some())

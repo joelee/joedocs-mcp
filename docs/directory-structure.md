@@ -131,6 +131,8 @@
 │   │   ├── file.rs         FilePath: paths of files inside a multi-file document
 │   │   ├── headings.rs     A file's headings and their addresses on its page, and finding the one a quick link names
 │   │   ├── links.rs        Wiki links in a body, by the web renderer's parser options; quick links, every link in a body for the links table, where a body writes its quick links to files, and a file's first heading
+│   │   ├── questions.rs    The questions of a body: their markers, what each asks, and the mistakes a write is refused for (JD-179; tests in questions_tests.rs)
+│   │   ├── signs.rs        Reads a body with a character in the place of each question's marker, so that the Markdown around it stays as it is
 │   │   ├── front_matter.rs Key classes, parse, render, change rules (documents and their files)
 │   │   ├── keys.rs         The front matter key list: key files, merging the layers, checking a change, the project fields' rules (JD-124)
 │   │   └── keys_default.toml The built-in key list, compiled into the binary
@@ -225,6 +227,7 @@
 │       ├── comment_replay.rs Replaying comment commits in reindex, through moves and archives
 │       ├── attention_tests.rs Store tests of resolving an attention flag (a module of tests.rs)
 │       ├── comments_tests.rs Store tests of comments (a module of tests.rs)
+│       ├── questions_tests.rs Store tests of the check on a question's marker (a module of tests.rs)
 │       ├── variables.rs    The server-filled ${...} variables in front matter (JD-102)
 │       ├── tests.rs        Store unit tests (temp vault, real git)
 │       ├── key_files_tests.rs, key_check_tests.rs, project_fields_tests.rs, convert_all_tests.rs Store tests of the key files, the key checks, the project fields and the conversion (modules of tests.rs)
@@ -237,7 +240,10 @@
     ├── admin_api.rs        The admin API: off by default, login, lockout, sessions, audit
     ├── browser.rs          Ignored tests of the page scripts in headless Chrome and Firefox (just test-browser)
     ├── browser/approvals.rs The approval pages in the browsers (a module of browser.rs)
+    ├── browser/back.rs     Back, Forward and a reload on the pages with filters, in the browsers (a module of browser.rs)
     ├── browser/on_this_page.rs The indent of "On this page" in the browsers (a module of browser.rs)
+    ├── browser/questions.rs The questions of a document in the browsers (a module of browser.rs)
+    ├── browser/restore.rs  Restoring a renamed file in the browsers (a module of browser.rs)
     ├── client.rs           Client mode: login, sessions, prompts, parity with local commands
     ├── common/mod.rs       Shared MCP client and raw HTTP helpers
     ├── common/codes.rs     A wrong authenticator code for web.rs and browser.rs, wrong at any time
@@ -245,6 +251,7 @@
     ├── deployment.rs       Ignored black-box suite for a running server (just docker-test)
     ├── files.rs            Multi-file documents: files, conflicts, folders, history, search, reindex
     ├── fixtures/events-extension/  The MCP Events extension's example messages (README.md names the spec commit)
+    ├── fixtures/questions/ A document that asks in every kind of place, for the tests of the questions
     ├── fixtures/skills-extension/  Replies of the MCP Skills extension under both protocol versions, and the two skills they serve (README.md names the spec commit)
     ├── ci_workflows.rs     ci.yml has no macOS job (its run is the README's badge), and macos.yml pins the tools ci.yml pins
     ├── cli.rs              End-to-end tests of the binary
@@ -256,6 +263,7 @@
     ├── mcp.rs              Every tool over HTTP, grants, Host/Origin, serve
     ├── mcp/approvals.rs    Approvals: what a key's writes record, list_approvals, and approvals in the change reports (a module of mcp.rs)
     ├── mcp/events.rs       The MCP Events extension on the wire (a module of mcp.rs)
+    ├── mcp/questions.rs    A mistake in a question's marker, refused by every writing tool (a module of mcp.rs)
     ├── runner_gate.rs      scripts/runner-gate.sh: a job with no runner may pass with a warning, a job that ran and failed never does
     ├── reindex.rs          Rebuilds: identical, after a lost write or database, relinking renames and moves
     ├── relink.rs           A rename or a move that rewrites the links to it: forms, scope, all or nothing

@@ -22,6 +22,8 @@ mod approvals;
 mod codes;
 #[path = "web/on_this_page.rs"]
 mod on_this_page;
+#[path = "web/questions.rs"]
+mod questions;
 
 type TestResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 

@@ -94,6 +94,62 @@ A person's own edit of these keys, and a command run on the server, are never re
 
 **What a record proves.** A record with `created_by_user` was made by that signed-in user. A record with `created_by_key` proves only that the API key wrote an approver's name: JoeDocs cannot know who that was. Neither is protected against somebody who can change the server's own files and history.
 
+### Questions
+
+From 0.7.10, an agent can ask questions in a document that a person answers. A marker, an HTML comment right after the question, makes a question of the text beside it:
+
+```markdown
+- Which colour should the button be? <!-- ua:D-01 select:Red,Green,Blue default:Blue -->
+- Where should the count be shown? <!-- ua:D-02 select:"On the icon","In the menu",Nowhere required -->
+- How many days should reminders be kept? <!-- ua:D-03 type:number default:30 -->
+- Should we build phone reminders now? <!-- ua:D-04 yesno required -->
+- What have we forgotten? <!-- ua:D-05 -->
+```
+
+JoeDocs, Obsidian and GitHub hide the markers, so the document reads as before. `get_document` shows them.
+
+**What a marker says.** After `ua:` comes the question's ID, then any of these words, with spaces between:
+
+| Word | What it does |
+| --- | --- |
+| none, or `type:text` | The answer is a text |
+| `select:Red,Green` | The answer is one of these choices, or a text of the person's own |
+| `select-strict:Red,Green` | The answer is one of these choices and nothing else |
+| `yesno` | The answer is yes or no |
+| `type:number` | The answer is a number |
+| `default:Blue` | The answer that the agent suggests |
+| `required` | The question must be answered. It takes no `default`, so that nobody's silence becomes a decision |
+
+- **The ID** has up to 40 letters, digits, `-`, `_` and `.`. Each question of a file has its own. Do not give the ID of an old question to a new one.
+- **Choices** are written as in a CSV file: a comma between them, and double quotes around one that has a comma or a space. A double quote inside is written twice (`""`). A `|` is written `\|`, because a bare one ends a table's cell.
+- A marker can run over several lines, but not over an empty one.
+
+**Which text is the question.**
+
+| Where the marker stands | The question |
+| --- | --- |
+| In a paragraph, a list item, a heading or a table's cell | The text of that paragraph, item, heading or cell |
+| After another marker in the same line | The text between the two |
+| Alone in a table's cell | The other cells of the row, and the column's heading |
+| Before a text that ends with `<!-- /ua:D-06 -->` | All of that text, with its paragraphs, lists and tables. Use this for a question longer than one paragraph |
+
+A marker in code is an example and asks nothing. Only a document's files ask questions: a marker in a comment, or in a project's own files, does nothing.
+
+**Mistakes are refused.** Nobody sees a hidden marker, so JoeDocs tells the one who writes it. A write that adds a mistake is refused with `invalid_argument` and `field: "content"`, and writes nothing. The message gives the line, the marker, what is wrong and a correct example, and says how many more markers have a mistake:
+
+```text
+invalid content: line 3: <!-- ua:D-02 select:On the icon,Nowhere --> has the word "the", which JoeDocs does not know: a choice or a default with a space or a comma goes in double quotes. Write, for example: <!-- ua:D-02 select:"On the icon",Nowhere -->. Nothing was written
+```
+
+| Refused | |
+| --- | --- |
+| In the marker | No ID, or a wrong one; an ID that another question of the file has; an unknown word; a double quote that is not closed; `select` without choices; the same choice twice; two kinds of answer; two defaults; `required` with a default; a default that the question does not take |
+| Where it stands | No question beside it; inside a link, an image, raw HTML or another question; a closing marker without its question |
+| What other programs would show | A marker with an empty line in it, a bare `\|` in a table, a hyphen right before `-->`, or no `-->` at all |
+| Too much | More than 100 questions in a file, 50 choices, 200 characters in a choice, or 10,000 in a question |
+
+This holds for every write that brings a text: the MCP tools, the web editor and an upload. The line is counted in the text without its front matter. Only what the write adds or changes is checked, so a mistake that is already there never stops you from changing the rest. Bringing back what already was is not checked: a restore, the archive, moving or renaming a file, and rewriting links.
+
 ### Quick links
 
 From 0.7.2, the web interface turns a quick link in rendered text into a link labelled with what it names, wherever it renders Markdown: a document's files at any revision, its comments, a project's `ABOUT.md` and `AGENTS.md`, and the print page.

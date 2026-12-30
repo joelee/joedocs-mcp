@@ -4,11 +4,12 @@
 //! (`JD-12`) and quick links (`((JD-12))`, JD-138 D-02 and D-12).
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::ops::Range;
 
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd, TextMergeStream};
 
-use super::{FilePath, MAX_KEY_LEN, is_project_key};
+use super::{FilePath, MAX_KEY_LEN, is_project_key, signs};
 
 /// What a quick link names in its document (JD-138 D-02, D-12).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -267,34 +268,83 @@ const READ_AGAIN_BYTES: usize = 16 * 1024 * 1024;
 /// after another; a browser hides them, and what stands around them closes
 /// up, so they are cut out before the text is read. The comments that stay
 /// within a block, `%%comments%%` too, are dropped from [`Self::events`].
+///
+/// A question's marker (`<!-- ua:D-01 yesno -->`, JD-179 REQ-01) is such a
+/// comment too, but one at the start of a line would turn the line into raw
+/// HTML. So the text has a character in the place of each, its [`Sign`].
 #[derive(Debug)]
 pub struct ShownText<'a> {
     text: Cow<'a, str>,
-    /// The parts of the body `text` is made of, in order.
-    kept: Vec<Range<usize>>,
+    /// What `text` is made of, in order.
+    parts: Vec<Part>,
+    /// The markers with a character in their place, in order.
+    signs: Vec<Sign>,
+    /// Where the body writes the markers in raw HTML, which no question can
+    /// have.
+    raw: Vec<Range<usize>>,
+    /// Where the body writes the comments over several blocks.
+    cut: Vec<Range<usize>>,
+}
+
+/// Part of a shown text.
+#[derive(Debug, Clone)]
+pub(super) enum Part {
+    /// What the body writes there.
+    Written(Range<usize>),
+    /// What stands for a marker.
+    Sign(String),
+}
+
+impl Part {
+    fn len(&self) -> usize {
+        match self {
+            Self::Written(range) => range.len(),
+            Self::Sign(text) => text.len(),
+        }
+    }
+}
+
+/// A question's marker in a [`ShownText`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sign {
+    /// The character in its place, which the body itself does not have.
+    pub mark: char,
+    /// Where the body writes the marker.
+    pub at: Range<usize>,
 }
 
 impl<'a> ShownText<'a> {
-    /// `body` without its comments over several blocks.
+    /// `body` without its comments over several blocks, and with its
+    /// questions' markers as [`Sign`]s.
     #[must_use]
     pub fn of(body: &'a str) -> Self {
-        let mut shown = Self {
-            text: Cow::Borrowed(body),
-            kept: vec![Range {
-                start: 0,
-                end: body.len(),
-            }],
-        };
+        let mut text = Cow::Borrowed(body);
+        let mut kept = vec![Range {
+            start: 0,
+            end: body.len(),
+        }];
+        let mut cut = Vec::new();
         let mut read = 0;
         while read < READ_AGAIN_BYTES {
-            let Some(comment) = comment_over_blocks(&shown.text) else {
+            let Some(comment) = comment_over_blocks(&text) else {
                 break;
             };
-            read += shown.text.len();
-            shown.kept = without(&shown.kept, &comment);
-            shown.text = shown.kept.iter().map(|part| &body[part.clone()]).collect();
+            read += text.len();
+            let ends = |at: usize| written_at(&kept, at);
+            if let (Some(start), Some(last)) = (ends(comment.start), ends(comment.end - 1)) {
+                cut.push(start..last + 1);
+            }
+            kept = without(&kept, &comment);
+            text = kept.iter().map(|part| &body[part.clone()]).collect();
         }
-        shown
+        let signed = signs::place(body, &text, &kept);
+        Self {
+            text: signed.text.map_or(text, Cow::Owned),
+            parts: signed.parts,
+            signs: signed.signs,
+            raw: signed.raw,
+            cut,
+        }
     }
 
     /// The events of the text as the renderer reads them (JD-138 D-03,
@@ -303,25 +353,122 @@ impl<'a> ShownText<'a> {
     /// the same events, so the index sees what the page shows.
     #[must_use]
     pub fn events(&self) -> Vec<Event<'_>> {
-        let events: Vec<Event<'_>> =
-            TextMergeStream::new(Parser::new_ext(&self.text, markdown_options())).collect();
-        drop_comments(&events)
+        let events = drop_comments(&self.merged_events());
+        if self.signs.is_empty() {
+            return events;
+        }
+        signs::without(signs::apart(events, &self.signs), &self.signs)
+    }
+
+    fn merged_events(&self) -> Vec<Event<'_>> {
+        TextMergeStream::new(Parser::new_ext(&self.text, markdown_options())).collect()
+    }
+
+    /// The text, a character for each marker.
+    pub(super) fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The markers with a character in their place.
+    pub(super) fn signs(&self) -> &[Sign] {
+        &self.signs
+    }
+
+    /// The characters of the markers a `%%comment%%` does not hide.
+    pub(super) fn signs_shown(&self) -> HashSet<char> {
+        drop_comments(&self.merged_events())
+            .iter()
+            .filter_map(|event| match event {
+                Event::Text(text) => Some(text.chars().filter(|c| signs::is_one(*c))),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    /// Where the body writes markers that are no question's: those in raw
+    /// HTML, and those that an empty line or a table's bar cuts in two or
+    /// that never close, which other programs show.
+    pub(super) fn lost_markers(&self, body: &str) -> LostMarkers {
+        let is_marker = |at: &Range<usize>| body.get(at.clone()).is_some_and(signs::opens_marker);
+        let mut open = Vec::new();
+        if signs::may_open(&self.text) {
+            openings(&self.text, &mut |at| {
+                if signs::opens_marker(&self.text[at..])
+                    && let Some(at) = self.source(&(at..at + 1))
+                {
+                    open.push(at.start);
+                }
+                true
+            });
+        }
+        LostMarkers {
+            raw: self.raw.clone(),
+            cut: self
+                .cut
+                .iter()
+                .filter(|at| is_marker(at))
+                .cloned()
+                .collect(),
+            open,
+        }
     }
 
     /// Where the body writes `range` of the text; `None` when a comment cut
-    /// it in two.
+    /// it in two, or a marker stands in it.
     fn source(&self, range: &Range<usize>) -> Option<Range<usize>> {
         let mut at = 0;
-        for part in &self.kept {
+        for part in &self.parts {
             let here = at..at + part.len();
-            if range.start >= here.start && range.end <= here.end {
-                let start = part.start + (range.start - here.start);
+            if let Part::Written(written) = part
+                && range.start >= here.start
+                && range.end <= here.end
+            {
+                let start = written.start + (range.start - here.start);
                 return Some(start..start + range.len());
             }
             at = here.end;
         }
         None
     }
+
+    /// Where the text has a character for a marker, with the line breaks
+    /// around it that the body does not write.
+    fn unwritten(&self) -> Vec<Range<usize>> {
+        let mut found = Vec::new();
+        let mut at = 0;
+        for part in &self.parts {
+            let here = at..at + part.len();
+            at = here.end;
+            if let Part::Sign(_) = part {
+                found.push(here);
+            }
+        }
+        found
+    }
+}
+
+/// Markers of a body that no question can have ([`ShownText::lost_markers`]).
+#[derive(Debug, Default)]
+pub(super) struct LostMarkers {
+    /// In raw HTML.
+    pub(super) raw: Vec<Range<usize>>,
+    /// Cut in two by an empty line or a table's bar.
+    pub(super) cut: Vec<Range<usize>>,
+    /// Never closed: where they open.
+    pub(super) open: Vec<usize>,
+}
+
+/// Where a body writes the character at `at` of the text its `parts` make.
+pub(super) fn written_at(parts: &[Range<usize>], at: usize) -> Option<usize> {
+    let mut from = 0;
+    for part in parts {
+        if at < from + part.len() {
+            return Some(part.start + (at - from));
+        }
+        from += part.len();
+    }
+    None
 }
 
 /// `parts` of a body without `cut`, a range of the text they make.
@@ -347,6 +494,22 @@ fn comment_over_blocks(text: &str) -> Option<Range<usize>> {
     if text.find("<!--")? > text.rfind("-->")? {
         return None;
     }
+    let mut first = None;
+    openings(text, &mut |at| {
+        first = Some(at);
+        false
+    });
+    let open = first?;
+    // `<!-->` is a whole comment, as in `html_comments`.
+    let after = open + "<!".len();
+    let close = text[after..].find("-->")?;
+    Some(open..after + close + "-->".len())
+}
+
+/// Gives `found` where `text` writes each `<!--` that the page would show:
+/// one outside code that is not escaped and not a comment's within its
+/// block. Stops when `found` says so, with `false`.
+fn openings(text: &str, found: &mut impl FnMut(usize) -> bool) {
     let (events, sources) = placed_events(text);
     let mut in_code = false;
     for kept in kept_events(&events) {
@@ -368,17 +531,14 @@ fn comment_over_blocks(text: &str) -> Option<Range<usize>> {
         let whole = 0..run.len();
         for part in parts.as_deref().unwrap_or(&[whole]) {
             for (at, _) in run[part.clone()].match_indices("<!--") {
-                let Some(open) = opening_at(text, &sources[i], part.start + at) else {
-                    continue;
-                };
-                // `<!-->` is a whole comment, as in `html_comments`.
-                let after = open + "<!".len();
-                let close = text[after..].find("-->")?;
-                return Some(open..after + close + "-->".len());
+                if let Some(open) = opening_at(text, &sources[i], part.start + at)
+                    && !found(open)
+                {
+                    return;
+                }
             }
         }
     }
-    None
 }
 
 /// Where `text` writes the `<!--` at `at` of a run made of `pieces`; `None`
@@ -545,7 +705,7 @@ fn keep_outside_html_comments(events: &[Event<'_>], start: usize, out: &mut Vec<
 
 /// Where the comments are in `html`, in order. One that does not close is
 /// not one.
-fn html_comments(html: &str) -> Vec<Range<usize>> {
+pub(super) fn html_comments(html: &str) -> Vec<Range<usize>> {
     let mut comments = Vec::new();
     let mut at = 0;
     while let Some(open) = html[at..].find("<!--").map(|n| at + n) {
@@ -562,7 +722,7 @@ fn html_comments(html: &str) -> Vec<Range<usize>> {
 }
 
 /// The parts of `0..len` outside `cut`, which is in order.
-fn outside(len: usize, cut: &[Range<usize>]) -> Vec<Range<usize>> {
+pub(super) fn outside(len: usize, cut: &[Range<usize>]) -> Vec<Range<usize>> {
     let mut parts = Vec::with_capacity(cut.len() + 1);
     let mut at = 0;
     for range in cut {
@@ -643,7 +803,7 @@ pub fn without_html_comments(body: &str) -> Cow<'_, str> {
     }
     let shown = ShownText::of(body);
     let text = &*shown.text;
-    let mut comments = Vec::new();
+    let mut comments = shown.unwritten();
     for (event, source) in Parser::new_ext(text, markdown_options()).into_offset_iter() {
         match event {
             Event::Start(Tag::HtmlBlock) => comments.extend(
@@ -655,6 +815,7 @@ pub fn without_html_comments(body: &str) -> Cow<'_, str> {
             _ => {}
         }
     }
+    comments.sort_unstable_by_key(|comment| comment.start);
     outside(text.len(), &comments)
         .into_iter()
         .map(|part| &text[part])

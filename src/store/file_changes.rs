@@ -13,8 +13,8 @@ use std::path::Path;
 
 use super::admin_files::{convert_locked, converted_row};
 use super::documents::{
-    Action, Change, Changed, FileTouch, FrontMatterChange, finish, finish_with, live_row, parse_id,
-    read_verified, sha256, tidy_line,
+    Action, Change, Changed, FileTouch, FrontMatterChange, check_questions, finish, finish_with,
+    live_row, parse_id, read_verified, sha256, tidy_line,
 };
 use super::editing::{MAX_EDITS, Replacement, appended, apply_edits};
 use super::files::{folder, is_main_name, main_stem, read_verified_file, vault_path};
@@ -25,7 +25,7 @@ use super::variables::{self, WriteContext};
 use super::{Actor, Error, Settings, Store, begin_write};
 use crate::db::{self, Connection, DocumentRow, FileChange, FileRow};
 use crate::document::front_matter::{self, Fields, FileHeader};
-use crate::document::{DocumentId, FilePath};
+use crate::document::{DocumentId, FilePath, questions};
 
 /// One file to create or replace with [`Store::write_files`].
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -337,6 +337,22 @@ impl<'a> FileEdit<'a> {
             given: None,
             approval: None,
         }
+    }
+
+    /// Makes `edit` to `draft`, with the text it brings checked, and gives
+    /// the draft as it was.
+    fn edited(
+        &self,
+        draft: &mut FileDraft,
+        vars: &WriteContext<'_>,
+        edit: impl FnOnce(&mut FileDraft, &WriteContext<'_>) -> Result<(), Error>,
+    ) -> Result<FileDraft, Error> {
+        let before = draft.clone();
+        edit(draft, vars)?;
+        if self.action.brings_text() {
+            check_questions(Some(&before.body), &draft.body)?;
+        }
+        Ok(before)
     }
 
     /// The approvals the change states, for `file` whose keys were
@@ -711,16 +727,13 @@ impl Store {
         let tx = conn.transaction()?;
         let (row, live, mut file, mut draft) = checked_file(&tx, home, request, &id)?;
         let old_vault = vault_path(&row, &file.path);
-        let before = draft.extra.clone();
-        edit(
-            &mut draft,
-            &WriteContext {
-                actor,
-                now: &now,
-                keys: guard.as_ref(),
-                restore_keys: None,
-            },
-        )?;
+        let vars = WriteContext {
+            actor,
+            now: &now,
+            keys: guard.as_ref(),
+            restore_keys: None,
+        };
+        let before = request.edited(&mut draft, &vars, edit)?.extra;
         let from = match request.new_file {
             Some(new_file) => Some(rename_to(home, &row, &live, &mut file, new_file)?),
             None => None,
@@ -1144,6 +1157,11 @@ fn plan_writes(
                 (file.id == 0).then_some(vars.actor),
             )?;
         }
+        let old_body = before.as_ref().map(|before| before.body.as_str());
+        questions::check(old_body, &entry.content).map_err(|refusal| {
+            let message = format!("file {n}: {refusal}. Nothing was written");
+            Error::invalid("content", message)
+        })?;
         entry.content.clone_into(&mut draft.body);
         if before.as_ref() != Some(&draft) {
             let was = (file.id != 0).then_some(&before_keys);

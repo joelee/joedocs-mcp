@@ -1353,6 +1353,7 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
 .editor-panes textarea { width: 100%; min-width: 0; resize: vertical; font-family: var(--mono); font-variant-ligatures: none; line-height: 1.5; }
 .editor-preview { min-width: 0; min-height: 12rem; overflow: auto; padding: var(--space-3) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
 .editor-preview[aria-busy="true"] { opacity: 0.7; }
+.editor-preview > .editor-mistake { position: sticky; top: 0; margin-top: 0; overflow-wrap: anywhere; }
 .editor[data-view="preview"] .editor-panes textarea { display: none; }
 .editor[data-view="side"] .editor-panes { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 /* Side by side (amendment 01 D-07): the text area keeps its own height and

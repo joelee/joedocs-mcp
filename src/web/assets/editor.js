@@ -461,6 +461,13 @@
       if (editor.dataset.document) {
         body.set("document", editor.dataset.document);
       }
+      // Which text this one replaces, for the check of its questions'
+      // markers (JD-179 D-07).
+      for (const name of ["checks", "file"]) {
+        if (editor.dataset[name]) {
+          body.set(name, editor.dataset[name]);
+        }
+      }
       body.set("content", area.value);
       preview.setAttribute("aria-busy", "true");
       let html;

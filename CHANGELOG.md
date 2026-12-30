@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **Questions in a document** (JD-179): an agent marks a question with an HTML comment after it, such as `<!-- ua:D-01 select:Red,Green default:Red -->`, which JoeDocs, Obsidian and GitHub hide. A write that adds a mistake in a marker is refused, over MCP, in the web editor and by an upload, with the line, what is wrong and a correct example; the editor's preview says it before you save. See [Questions](docs/reference/documents.md#questions).
+
 ### Changed
 
 - **A release no longer waits for the macOS tests.** They run daily on the newest commit instead, because GitHub often has no Mac free, and one missing Mac made the whole CI run, and its badge, show as failed. Each release still builds its macOS (Apple silicon) archive on a Mac.

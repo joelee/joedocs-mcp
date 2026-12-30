@@ -11,6 +11,8 @@ mod approvals;
 mod common;
 #[path = "mcp/events.rs"]
 mod events;
+#[path = "mcp/questions.rs"]
+mod questions;
 
 use joedocs::Config;
 use joedocs::auth::CountingRandom;
