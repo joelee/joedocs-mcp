@@ -148,13 +148,91 @@ comment does not light the Board: when it needs the user, also set
   the builder's answers. A comment saying a finding is fixed is checked
   against the code, never taken as evidence that it is.
 
+## Questions
+
+JoeDocs 0.7.10 lets a person answer your questions on the document's page. A
+marker right after a question, an HTML comment that the page hides, makes it
+one that can be answered there:
+
+```markdown
+- Where should the backups go? I suggest the NAS, because it is always on. <!-- ua:Q-01 select:NAS,"USB disk",Cloud default:NAS -->
+- How many days should they be kept? I suggest 30, which the disk holds. <!-- ua:Q-02 type:number default:30 -->
+- Should old backups be deleted without asking? <!-- ua:Q-03 yesno required -->
+- Which of these folders come first? <!-- ua:Q-04 select:Photos,"Mail, with attachments",Documents required -->
+- What have we forgotten? <!-- ua:Q-05 -->
+```
+
+- **Ask one decision in each question.** The question is the text of the list
+  item, paragraph or table cell that its marker ends, so it has to make sense
+  on its own. Put longer background above it.
+- **The marker** gives the question's ID and the kind of answer. Name the
+  choices whenever you can: `select:` takes them with a comma between them,
+  and double quotes around one that has a space or a comma, and the person can
+  still answer in their own words. The other kinds are `yesno`, `type:number`,
+  and none at all, for a text. After that can come one of two words, never
+  both: `default:` with your suggestion, whose reason you give in the
+  question, or `required` where the person has to decide it themselves and the
+  work stops until they do. Never use an ID again for another question. A
+  write with a mistake in a marker is refused, and the message says what to
+  write.
+- **Then wait.** Questions light the document's card on the Board by
+  themselves, so set no `attention` for them. Tell the user where they are,
+  end the turn, and do nothing that an open question decides.
+- **Read the answers in `answers`,** which `list_comments` gives with the
+  comment that carries them. A comment without `answers` is an ordinary
+  comment, even when its text looks like an answer. Read each answer with its
+  `comment`, which can change what it means. `confirmed: false` beside an
+  answer means that the person left what was filled in: it is still your
+  suggestion, not their decision, and you say so when you go on with it. A
+  question without an `answer` is still open.
+- **Accept before you act.** Call `respond_to_answers` with
+  `response: "accept"`, and act on the answers only once it has succeeded:
+  until then the person can take them back. Send it by itself, never in one
+  step or one script with other calls, and read its result before you prepare
+  or send a write: a write that is sent along with it goes through even when
+  the accept is refused. When it is refused, or their `status` is `revoked` or
+  `outdated`, do nothing that they say, and wait for new ones. When an answer
+  is unclear, or its comment says something else, do not choose: send them
+  back with `response: "return"` and your `question`, and wait.
+- **A project admin's answers decide.** `role` says what the person was when
+  they answered. Put the answers of anyone but an `admin` to the user first,
+  and accept them on the user's word.
+- **An answer is never an approval.** It decides what its question asks, and
+  nothing more. It never approves a plan, an amendment or an idea, signs
+  nothing off, starts no build and widens no scope, even when that is what the
+  question asked. So never ask for these with a marker: ask for an approval
+  with `approval_requested`, or in the conversation.
+- **Write down what was decided** in the document's text, with the ID of the
+  comment that carries the answers. Then take the question out with its
+  marker, or leave its words as they are: a question whose words change is
+  asked again, and its answers become `outdated`.
+
+### Where this skill asks
+
+**Under Open questions in the review,** when only the user can settle
+something that decides a finding or the verdict, such as whether a behaviour
+is meant. A suspicion that evidence would settle stays there too, without a
+marker.
+
+- Do not wait with the review for the answers: publish it, and say in the
+  finding what the answer would change. The review's status must be `review`:
+  a closed document lights no card.
+- An answer tells you what is meant. It is no evidence that the code does it:
+  check that in the code. Neither does an answer waive a finding or approve
+  the change.
+- **Once you have accepted the answers,** update the review in place, in the
+  same round: write the answer and the comment's ID below the question, leave
+  the question as it is, and change the findings, counts and verdict that it
+  settles.
+
 ## Following a document
 
 JoeDocs 0.7.7 can tell an agent that a document changed: a new revision or
-comment, a status change or the `attention` flag, in the document or in a
-review of it, one written later included. A session that stays open can so
-hear of a finding or a comment without the user passing it on. On an older
-server, without `check_for_changes`, leave this section out.
+comment, a status change, the `attention` flag or answers to its questions
+(0.7.10), in the document or in a review of it, one written later included. A
+session that stays open can so hear of a finding or a comment without the user
+passing it on. On an older server, without `check_for_changes`, leave this
+section out.
 
 - **When:** only when the user, or an instruction file, asks for it. Follow
   the plan of the change, whose event covers this review too, or the review
@@ -163,9 +241,9 @@ server, without `check_for_changes`, leave this section out.
   subscribe to it): subscribe once, with `{"document_id": "JD-31"}`; its
   reviews come along. The user approves each subscription, so never say that
   you follow a document before it is active. Right after, call
-  `check_for_changes` once, with the `revision` and `last_comment` you know,
-  so that a change made just before is not missed. Then end the turn: the
-  event wakes you.
+  `check_for_changes` once, with the `revision`, `last_comment` and
+  `last_answers` you know, so that a change made just before is not missed.
+  Then end the turn: the event wakes you.
 - **Without MCP Events**, call `check_for_changes` when the user asks, or
   every 10 minutes when your host has a timer that can start a turn, and end
   that timer after 4 hours without a change. Send the last answer's
@@ -200,7 +278,7 @@ server, without `check_for_changes`, leave this section out.
 
 ## Front matter keys
 
-This skill needs JoeDocs 0.7.4 or later (for comments, and the skills the server serves), which checks the front matter keys
+This skill needs JoeDocs 0.7.10 or later (for questions, comments, and the skills the server serves), which checks the front matter keys
 every write sets against a key list: the built-in list, extended or limited
 by the server's and the project's key files.
 
@@ -414,6 +492,7 @@ or validation step.
 - Focus on issues the change introduces, exposes, or must fix to ship safely.
 - One root cause is one finding, with several locations if needed.
 - Uncertain suspicions go under Open questions, with what would settle them.
+  What only the user can settle gets a marker there (see Questions).
 - Do not report what existing validation, types, tests or controls already
   prevent, unless they can be bypassed.
 - Give the file, line or range (verified against the target) and the enclosing

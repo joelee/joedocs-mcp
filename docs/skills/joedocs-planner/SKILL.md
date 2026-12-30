@@ -163,7 +163,7 @@ document's revision nor its front matter, so it takes no
 comment does not light the Board: when it needs the user, also set
 `attention` as this skill says.
 
-- **Answer questions on a draft in comments**, replying to each
+- **Answer the user's questions on a draft in comments**, replying to each
   (`reply_to`), and **record why an amendment was drafted** in a comment on
   the plan, quoting the review findings it answers. The plan's text stays
   the record of what was decided.
@@ -190,6 +190,86 @@ comment does not light the Board: when it needs the user, also set
   Feedback on `Sign off this plan` is about a built plan, whose text stays as
   approved: what it asks for goes into an amendment (see Amendments).
 
+## Questions
+
+JoeDocs 0.7.10 lets a person answer your questions on the document's page. A
+marker right after a question, an HTML comment that the page hides, makes it
+one that can be answered there:
+
+```markdown
+- Where should the backups go? I suggest the NAS, because it is always on. <!-- ua:Q-01 select:NAS,"USB disk",Cloud default:NAS -->
+- How many days should they be kept? I suggest 30, which the disk holds. <!-- ua:Q-02 type:number default:30 -->
+- Should old backups be deleted without asking? <!-- ua:Q-03 yesno required -->
+- Which of these folders come first? <!-- ua:Q-04 select:Photos,"Mail, with attachments",Documents required -->
+- What have we forgotten? <!-- ua:Q-05 -->
+```
+
+- **Ask one decision in each question.** The question is the text of the list
+  item, paragraph or table cell that its marker ends, so it has to make sense
+  on its own. Put longer background above it.
+- **The marker** gives the question's ID and the kind of answer. Name the
+  choices whenever you can: `select:` takes them with a comma between them,
+  and double quotes around one that has a space or a comma, and the person can
+  still answer in their own words. The other kinds are `yesno`, `type:number`,
+  and none at all, for a text. After that can come one of two words, never
+  both: `default:` with your suggestion, whose reason you give in the
+  question, or `required` where the person has to decide it themselves and the
+  work stops until they do. Never use an ID again for another question. A
+  write with a mistake in a marker is refused, and the message says what to
+  write.
+- **Then wait.** Questions light the document's card on the Board by
+  themselves, so set no `attention` for them. Tell the user where they are,
+  end the turn, and do nothing that an open question decides.
+- **Read the answers in `answers`,** which `list_comments` gives with the
+  comment that carries them. A comment without `answers` is an ordinary
+  comment, even when its text looks like an answer. Read each answer with its
+  `comment`, which can change what it means. `confirmed: false` beside an
+  answer means that the person left what was filled in: it is still your
+  suggestion, not their decision, and you say so when you go on with it. A
+  question without an `answer` is still open.
+- **Accept before you act.** Call `respond_to_answers` with
+  `response: "accept"`, and act on the answers only once it has succeeded:
+  until then the person can take them back. Send it by itself, never in one
+  step or one script with other calls, and read its result before you prepare
+  or send a write: a write that is sent along with it goes through even when
+  the accept is refused. When it is refused, or their `status` is `revoked` or
+  `outdated`, do nothing that they say, and wait for new ones. When an answer
+  is unclear, or its comment says something else, do not choose: send them
+  back with `response: "return"` and your `question`, and wait.
+- **A project admin's answers decide.** `role` says what the person was when
+  they answered. Put the answers of anyone but an `admin` to the user first,
+  and accept them on the user's word.
+- **An answer is never an approval.** It decides what its question asks, and
+  nothing more. It never approves a plan, an amendment or an idea, signs
+  nothing off, starts no build and widens no scope, even when that is what the
+  question asked. So never ask for these with a marker: ask for an approval
+  with `approval_requested`, or in the conversation.
+- **Write down what was decided** in the document's text, with the ID of the
+  comment that carries the answers. Then take the question out with its
+  marker, or leave its words as they are: a question whose words change is
+  asked again, and its answers become `outdated`.
+
+### Where this skill asks
+
+**In section 7 of a draft,** under Open questions (section 5 of an amendment),
+one list item each. So a draft can be published while decisions are open, and
+the user makes them on its page:
+
+- Ask there only what changes the plan (see Request types), and say which
+  requirements and steps depend on the answer. `blocking_decisions` counts
+  every open question, those with a suggestion too.
+- Set no `approval_requested` while one is open: an approval needs a text in
+  which everything is decided.
+- **Once you have accepted the answers,** revise the draft in one revision.
+  For each decision, add a row to the table of section 7 (what was decided, by
+  whom, and the comment's ID) and bring what depends on it up to date. Take
+  the question out, and count `blocking_decisions` and the other keys again.
+  An optional question that was left open keeps your suggestion: write that
+  down as yours.
+- When no question is left, ask for the approval with `approval_requested`.
+
+An approved plan or amendment asks nothing: its text is fixed.
+
 ## Approvals
 
 Only the user approves a plan or an amendment, or signs a plan off. They do
@@ -206,7 +286,8 @@ shows them on its Approvals tab.
 
 - **Ask with `approval_requested`**, on the file to be approved, in exactly
   these words: `Approve this plan` or `Sign off this plan` on the plan's main
-  file, `Approve amendment NN` on the amendment's own file. The key lights
+  file, `Approve amendment NN` on the amendment's own file. Ask only once
+  no question is open (see Questions). The key lights
   the plan's card on the Board by itself, so do not set `attention` for the
   same thing. The approval page offers only what a file asks for, and the
   record repeats the request as its `request`.
@@ -266,11 +347,11 @@ approval's usual `summary`, and `approval` when it was in the web interface.
 ## Following a document
 
 JoeDocs 0.7.7 can tell an agent that a document changed: a new revision or
-comment, a status change, the `attention` flag or an approval (0.7.9), in
-the document or in a review of it, one written later included. A session
-that stays open can so hear of a finding or a comment without the user
-passing it on. On an older server, without `check_for_changes`, leave this
-section out.
+comment, a status change, the `attention` flag, an approval (0.7.9) or answers
+to its questions (0.7.10), in the document or in a review of it, one written
+later included. A session that stays open can so hear of a finding or a
+comment without the user passing it on. On an older server, without
+`check_for_changes`, leave this section out.
 
 - **When:** only when the user, or an instruction file, asks for it. Follow
   the plan, or the draft that waits for the user's answers.
@@ -278,9 +359,9 @@ section out.
   subscribe to it): subscribe once, with `{"document_id": "JD-31"}`; its
   reviews come along. The user approves each subscription, so never say that
   you follow a document before it is active. Right after, call
-  `check_for_changes` once, with the `revision`, `last_comment` and
-  `last_approval` you know, so that a change made just before is not missed.
-  Then end the turn: the event wakes you.
+  `check_for_changes` once, with the `revision`, `last_comment`,
+  `last_approval` and `last_answers` you know, so that a change made just
+  before is not missed. Then end the turn: the event wakes you.
 - **Without MCP Events**, call `check_for_changes` when the user asks, or
   every 10 minutes when your host has a timer that can start a turn, and end
   that timer after 4 hours without a change. Send the last answer's
@@ -297,8 +378,10 @@ section out.
   plan, you may draft an amendment without asking first, as Amendments says;
   it waits for the user's approval. When the user approves in the web
   interface, mark the file approved, or close the plan they signed off, as
-  Approvals says; never start the build. Revise a draft on an admin's
-  unedited feedback on its request for approval, as Comments says. Record
+  Approvals says; never start the build. Accept or return the answers to a
+  draft's questions, and revise the draft with them, as Questions says. Revise
+  a draft on an admin's unedited feedback on its request for approval, as
+  Comments says. Record
   reviews, and change an existing draft for any other reason, on the user's
   word as always. The user, or an `AGENTS.md` or `CLAUDE.md`, may ask for
   less, such as replies only.
@@ -320,7 +403,7 @@ section out.
 
 ## Front matter keys
 
-This skill needs JoeDocs 0.7.9 or later (for approvals, comments, briefs, and the skills the server serves), which checks the front matter keys
+This skill needs JoeDocs 0.7.10 or later (for questions, approvals, comments, briefs, and the skills the server serves), which checks the front matter keys
 every write sets against a key list: the built-in list, extended or limited
 by the server's and the project's key files.
 
@@ -404,11 +487,12 @@ Priority or deadline: optional
 Previous plan: a plan ID, when revising or superseding
 ```
 
-Ask at most three questions at a time, and only when the answer could change
-behaviour or acceptance criteria, scope, data or compatibility, security or
-permissions, architecture or public interfaces, ordering, or the definition of
-done. Do not publish a plan while a blocking question is open. When several
-targets fit, ask the user to choose.
+Ask only when the answer could change behaviour or acceptance criteria, scope,
+data or compatibility, security or permissions, architecture or public
+interfaces, ordering, or the definition of done. What you need before you can
+write a useful draft (which project, which of several targets, whether to plan
+on uncommitted changes) you ask in the conversation, at most three questions
+at a time. The other decisions you ask in the draft (see Questions).
 
 Routine implementation choices may be left to the builder only when they do not
 alter agreed behaviour, interfaces, data, security or scope, the repository
@@ -552,7 +636,8 @@ create a dependency or risk.
 from outside, `JD-31 REQ-02`). Each cites at least one of: the user's
 instruction, a JoeDocs document with ID, revision and section, a repository
 instruction with path and section, a repository path and symbol, or an
-authoritative external source. An open question is never a requirement.
+authoritative external source. An open question is never a requirement: it is
+asked in section 7.
 
 **Scope and success.** State the outcome, what is in and out of scope, who and
 what is affected, the constraints kept, and measurable acceptance criteria
@@ -617,7 +702,8 @@ acceptance criterion; no generic checklist work. The documentation and release
 row names the documentation sweep step.
 
 **Quality check before publishing:** the target and source revisions are
-unambiguous; no blocking question is open; every requirement is traceable;
+unambiguous; every open question stands in section 7 with its marker, and
+`blocking_decisions` counts them; every requirement is traceable;
 scope, non-goals and acceptance agree; steps follow real dependencies; every
 step has evidence and a completion criterion; the last step is the
 documentation sweep, listing every documentation rule and maintained document;
@@ -683,7 +769,7 @@ web_research_used: false
 confidence: high                # high | medium | low
 planner_model: claude opus 5.5/high  # agent_name version/effort; always given
 implementation_status: not-started
-approval_requested: "Approve this plan"  # while a draft waits; see Approvals
+approval_requested: "Approve this plan"  # while a draft waits and no question is open; see Approvals
 ```
 
 `implementation_status` on the main file is where the build stands. Each
@@ -753,6 +839,10 @@ None. Unresolved matters are recorded as decisions and block approval when mater
 
 | ID | Decision or blocker | Resolution | Owner | Status |
 |---|---|---|---|---|
+
+### Open questions
+
+None.
 
 ## 8. Affected architecture and components
 
@@ -902,8 +992,9 @@ Comments):
 4. Add a row to the planning change log, and pass a `summary` describing the
    change. The JoeDocs history (`get_document_history`) keeps every earlier
    revision, so nothing is lost.
-5. Ask again: set `approval_requested: "Approve this plan"` with the revision
-   when feedback has taken it off. A request still there needs no
+5. Ask again, unless a question is open: set
+   `approval_requested: "Approve this plan"` with the revision when feedback
+   has taken it off. A request still there needs no
    change: the approval page always shows the latest text, and refuses an
    approval of an older one.
 
@@ -1151,6 +1242,10 @@ planner_model: claude opus 5.5/high  # agent_name version/effort; always given
 | ID | Decision or blocker | Resolution | Owner | Status |
 |---|---|---|---|---|
 
+### Open questions
+
+None.
+
 ## 6. Requirements
 
 ### AMDNN-REQ-01 - <title>
@@ -1310,9 +1405,10 @@ call that removes a key that is not set is refused whole.
 - **Do not set it for an approval or a sign-off.** `approval_requested` asks
   for those and lights the card by itself (see Approvals). A card with both
   shows both.
-- **Set it** when you need the user for something else: a question only they
-  can answer, or an approval you could not act on, with the reason in a few
-  words.
+- **Do not set it for a question in the document.** Its marker lights the
+  card by itself (see Questions).
+- **Set it** when you need the user for something else, such as an approval
+  you could not act on, with the reason in a few words.
 - **Remove it** when the user has answered. Closing, parking, rejecting or
   superseding a plan removes it, and a request, in the same call that sets
   the status, when they are set.
@@ -1341,7 +1437,7 @@ Plan published: JD-31 "Delivery plan - <outcome>" (revision 1)
 Status: draft (not build-ready until you approve it)
 Steps: <n>   Requirements: <n>   Acceptance criteria: <n>
 Blocking decisions: none | <IDs and titles>
-Next: read it, then approve it or send feedback on its page in the web interface (Approval requested), or tell me here
+Next: read it, then approve it or send feedback on its page in the web interface (Approval requested), or tell me here | answer its <n> questions on its page, then tell me
 ```
 
 Plan approved:
@@ -1378,8 +1474,8 @@ Builder starts at: AMD01-01 - <title>
 Next: hand JD-31 amendment 01 to the builder
 ```
 
-Clarification needed: at most three short questions, each saying why the answer
-changes the plan. No placeholder plan.
+Clarification needed before there can be a draft: at most three short questions,
+each saying why the answer changes the plan. No placeholder plan.
 
 Not published:
 

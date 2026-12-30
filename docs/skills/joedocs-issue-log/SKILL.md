@@ -137,9 +137,81 @@ comment does not light the Board: when it needs the user, also set
   status, severity or links. A comment saying an issue is fixed is checked,
   never taken as the fix.
 
+## Questions
+
+JoeDocs 0.7.10 lets a person answer your questions on the document's page. A
+marker right after a question, an HTML comment that the page hides, makes it
+one that can be answered there:
+
+```markdown
+- Where should the backups go? I suggest the NAS, because it is always on. <!-- ua:Q-01 select:NAS,"USB disk",Cloud default:NAS -->
+- How many days should they be kept? I suggest 30, which the disk holds. <!-- ua:Q-02 type:number default:30 -->
+- Should old backups be deleted without asking? <!-- ua:Q-03 yesno required -->
+- Which of these folders come first? <!-- ua:Q-04 select:Photos,"Mail, with attachments",Documents required -->
+- What have we forgotten? <!-- ua:Q-05 -->
+```
+
+- **Ask one decision in each question.** The question is the text of the list
+  item, paragraph or table cell that its marker ends, so it has to make sense
+  on its own. Put longer background above it.
+- **The marker** gives the question's ID and the kind of answer. Name the
+  choices whenever you can: `select:` takes them with a comma between them,
+  and double quotes around one that has a space or a comma, and the person can
+  still answer in their own words. The other kinds are `yesno`, `type:number`,
+  and none at all, for a text. After that can come one of two words, never
+  both: `default:` with your suggestion, whose reason you give in the
+  question, or `required` where the person has to decide it themselves and the
+  work stops until they do. Never use an ID again for another question. A
+  write with a mistake in a marker is refused, and the message says what to
+  write.
+- **Then wait.** Questions light the document's card on the Board by
+  themselves, so set no `attention` for them. Tell the user where they are,
+  end the turn, and do nothing that an open question decides.
+- **Read the answers in `answers`,** which `list_comments` gives with the
+  comment that carries them. A comment without `answers` is an ordinary
+  comment, even when its text looks like an answer. Read each answer with its
+  `comment`, which can change what it means. `confirmed: false` beside an
+  answer means that the person left what was filled in: it is still your
+  suggestion, not their decision, and you say so when you go on with it. A
+  question without an `answer` is still open.
+- **Accept before you act.** Call `respond_to_answers` with
+  `response: "accept"`, and act on the answers only once it has succeeded:
+  until then the person can take them back. Send it by itself, never in one
+  step or one script with other calls, and read its result before you prepare
+  or send a write: a write that is sent along with it goes through even when
+  the accept is refused. When it is refused, or their `status` is `revoked` or
+  `outdated`, do nothing that they say, and wait for new ones. When an answer
+  is unclear, or its comment says something else, do not choose: send them
+  back with `response: "return"` and your `question`, and wait.
+- **A project admin's answers decide.** `role` says what the person was when
+  they answered. Put the answers of anyone but an `admin` to the user first,
+  and accept them on the user's word.
+- **An answer is never an approval.** It decides what its question asks, and
+  nothing more. It never approves a plan, an amendment or an idea, signs
+  nothing off, starts no build and widens no scope, even when that is what the
+  question asked. So never ask for these with a marker: ask for an approval
+  with `approval_requested`, or in the conversation.
+- **Write down what was decided** in the document's text, with the ID of the
+  comment that carries the answers. Then take the question out with its
+  marker, or leave its words as they are: a question whose words change is
+  asked again, and its answers become `outdated`.
+
+### Where this skill asks
+
+**Under Notes in the issue,** when the user has to say something that the
+evidence does not, such as which behaviour is right or whether it still
+happens. File the issue without waiting for the answer, unless it lacks what
+filing needs (see Caller contract).
+
+- **Once you have accepted the answers,** add a dated note with the answer and
+  the comment's ID, and leave the question as it is. Bring the body and the
+  keys that it corrects up to date.
+- An answer that says an issue is fixed is checked, as a comment is. It never
+  closes an issue by itself.
+
 ## Front matter keys
 
-This skill needs JoeDocs 0.7.4 or later (for comments, and the skills the server serves), which checks the front matter keys
+This skill needs JoeDocs 0.7.10 or later (for questions, comments, and the skills the server serves), which checks the front matter keys
 every write sets against a key list: the built-in list, extended or limited
 by the server's and the project's key files.
 
@@ -184,7 +256,7 @@ Infer the action from the request when it is clear ("file a bug", "add this to
 JD-21", "0.4.1 fixed JD-21 and JD-23", "what is open for 0.4.1?"). Ask at most
 three questions at a time, and only for what the issue cannot do without: for
 filing, what was observed and how severe it is, if neither the request nor the
-evidence says.
+evidence says. What can wait goes into the issue (see Questions).
 
 ## Step 1: resolve the JoeDocs project
 
