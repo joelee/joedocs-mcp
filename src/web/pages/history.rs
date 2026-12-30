@@ -56,6 +56,9 @@ struct HistoryPage<'a> {
     comments_tab: Option<super::comments::CommentsTab>,
     /// The Approvals tab, unless the approvals cannot be read (JD-173).
     approvals_tab: Option<super::approvals::ApprovalsTab>,
+    /// The file's name now, which a restore changes when it was another
+    /// one then (JD-179 D-23).
+    file_now: Option<String>,
     /// Whether a file's rows offer Restore: to the project's admins
     /// (JD-148 REQ-04).
     restores: bool,
@@ -123,6 +126,7 @@ pub(crate) fn history(
         shown_to: start + shown - u64::from(shown > 0),
         previous: (start > 1).then(|| url(start.saturating_sub(limit).max(1))),
         next: page.next_start.map(url),
+        file_now: page.file_now,
         rows,
         view_href: href(&document.id, file, None, false),
         source_href: href(&document.id, file, None, true),

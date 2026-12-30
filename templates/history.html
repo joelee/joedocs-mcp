@@ -37,6 +37,7 @@
             <form method="post" action="/admin/documents/{{ document.id }}/restore-file" class="stack">
               <h2 id="restore-{{ row.revision }}-heading">Restore {{ name }} as at revision {{ row.revision }}?</h2>
               <p>Its text and front matter go back to revision {{ row.revision }}, as a new revision of {{ document.id }}.</p>
+              {% if let (Some(now), Some(then)) = (&file_now, &row.file) %}{% if now != then %}<p>This file is now called {{ now }}. It gets its old name back: {{ then }}.</p>{% endif %}{% endif %}
               <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
               <input type="hidden" name="file" value="{% if let Some(then) = row.file %}{{ then }}{% else %}{{ name }}{% endif %}">
               <input type="hidden" name="version" value="{{ row.revision }}">

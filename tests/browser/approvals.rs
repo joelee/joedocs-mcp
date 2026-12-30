@@ -358,6 +358,14 @@ async fn the_lights_can_be_told_apart(page: &Page, moves: &str) -> TestResult<()
         let remember = "localStorage.setItem('joedocs-theme', arguments[0]);";
         s.run(remember, &[json!(theme)]).await?;
         page.goto("/admin/board").await?;
+        // The stored theme is set once the page has loaded, and the colours
+        // follow with the next frame, under reduced motion too.
+        s.wait_for(
+            "the theme's colours",
+            "return !document.getAnimations().some((moving) => moving instanceof CSSTransition);",
+            WAIT,
+        )
+        .await?;
         let seen = s.run(LIGHTS, &[json!(ids)]).await?;
         for (card, marks) in [(0, vec![flag]), (1, vec![asks]), (2, vec![flag, asks])] {
             let shown = &seen[card];

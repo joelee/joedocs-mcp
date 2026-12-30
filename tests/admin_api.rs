@@ -676,6 +676,54 @@ async fn document_routes_are_audited_by_operation() -> TestResult<()> {
     server.stop().await
 }
 
+/// JD-179 D-23, over the admin API: a file that was archived, came back and
+/// was renamed gets its old name back, with no second file.
+#[tokio::test]
+async fn the_restore_route_takes_a_renamed_file_back() -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument, NewFile};
+    let server = start_seeded(true, Config::default(), |store| {
+        let actor = Actor::new("laptop", "test");
+        store.add_project("joedocs", "JD", None)?;
+        let document = NewDocument {
+            project: "joedocs".into(),
+            title: "Plan".into(),
+            content: "x\n".into(),
+            multifile: true,
+            ..NewDocument::default()
+        };
+        store.create(&actor, document)?;
+        let file = NewFile {
+            document_id: "JD-1".into(),
+            file: "a".into(),
+            content: "a\n".into(),
+            ..NewFile::default()
+        };
+        store.create_file(&actor, &file)?;
+        store.archive_file(&actor, "JD-1", "a", None, None)?;
+        store.restore_file(&actor, "JD-1", "a", 2)?;
+        store.rename_file(&actor, "JD-1", "a", "b", None)?;
+        Ok(())
+    })
+    .await?;
+    let session = server.login().await?;
+    let restored = server
+        .send(
+            "POST",
+            "/admin/v1/documents/JD-1/files/restore",
+            &server.auth(Some(&session)),
+            r#"{"file":"a","version":2}"#,
+        )
+        .await?;
+    assert_eq!(restored.status, 200, "{:?}", restored.json);
+    assert_eq!(
+        restored.json["output"],
+        "Restored a of JD-1 as it was at revision 2, now revision 6: joedocs/home/Plan/a.md\n"
+    );
+    let folder = server.dir.path().join("vault/joedocs/home/Plan");
+    assert!(folder.join("a.md").exists() && !folder.join("b.md").exists());
+    server.stop().await
+}
+
 #[tokio::test]
 async fn the_documents_list_route_returns_json_and_is_audited() -> TestResult<()> {
     let server = start(true).await?;

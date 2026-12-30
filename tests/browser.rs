@@ -18,6 +18,8 @@ mod codes;
 mod common;
 #[path = "browser/on_this_page.rs"]
 mod on_this_page;
+#[path = "browser/restore.rs"]
+mod restore;
 // Only this crate uses the WebDriver client, so it is not in common/mod.rs.
 #[path = "common/webdriver.rs"]
 mod webdriver;

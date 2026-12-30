@@ -4554,6 +4554,22 @@ async fn restore_file_brings_back_a_file_as_at_a_revision() -> TestResult<()> {
         "each row offers Restore: {}",
         history.body
     );
+    // The file was renamed since: the dialog says that it is renamed back
+    // (JD-179 D-23), and a revision with today's name does not.
+    let dialog = |body: &str, revision: u64| {
+        let from = format!("<dialog id=\"restore-{revision}\"");
+        let rest = body.split_once(&from).map_or("", |(_, rest)| rest);
+        rest.split("</dialog>")
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let named = "This file is now called items/first. It gets its old name back: items/one.";
+    assert!(
+        dialog(&history.body, 2).contains(named),
+        "{}",
+        dialog(&history.body, 2)
+    );
     let restored = server
         .post_form(
             "/admin/documents/JD-3/restore-file",
@@ -4563,6 +4579,20 @@ async fn restore_file_brings_back_a_file_as_at_a_revision() -> TestResult<()> {
         )
         .await?;
     assert_eq!(restored.status, 303, "{}", restored.body);
+    let history = server
+        .get(
+            "/admin/documents/JD-3/history?file=items%2Fone",
+            Some(&cookie),
+        )
+        .await?;
+    let (then, before) = (dialog(&history.body, 2), dialog(&history.body, 4));
+    assert!(then.contains("as at revision 2?"), "{then}");
+    assert!(!then.contains("This file is now called"), "{then}");
+    assert!(
+        before
+            .contains("This file is now called items/one. It gets its old name back: items/first."),
+        "{before}"
+    );
     let location = restored.header("location").ok_or("no location")?.to_owned();
     assert_eq!(
         location,

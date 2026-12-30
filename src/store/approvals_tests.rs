@@ -777,16 +777,17 @@ fn a_file_restored_under_an_earlier_name_is_still_the_approved_one() {
     fx.store.restore_file(&actor(), "JD-1", later, 3).unwrap();
     assert_eq!(text(&fx, 1), (ApprovedText::Unchanged, Some(later.into())));
     assert_eq!(text(&fx, 2), (ApprovedText::Unchanged, None));
-    // A second copy of it, beside it, is another file.
-    let copy = fx.store.restore_file(&actor(), "JD-1", MORE, 2);
-    assert_eq!(copy.unwrap().file.as_deref(), Some(MORE));
-    assert_eq!(text(&fx, 1).0, ApprovedText::Unchanged);
-    let gone = fx
-        .store
-        .archive_file(&actor(), "JD-1", later, None, None)
-        .unwrap()
-        .revision;
+    // Back elsewhere, it gets its first name back too (JD-179 D-23).
+    let back = fx.store.restore_file(&actor(), "JD-1", MORE, 2);
+    assert_eq!(back.unwrap().file.as_deref(), Some(MORE));
+    assert_eq!(text(&fx, 1), (ApprovedText::Unchanged, None));
+    assert_eq!(text(&fx, 2), (ApprovedText::Unchanged, Some(MORE.into())));
+    assert_eq!(fx.store.list_files("JD-1", None).unwrap().len(), 2);
+    fx.store.reindex().unwrap();
+    assert_eq!(text(&fx, 2), (ApprovedText::Unchanged, Some(MORE.into())));
+    let gone = archive_more(&mut fx);
     assert_eq!(text(&fx, 1), (ApprovedText::Gone(gone), None));
+    assert_eq!(text(&fx, 2).0, ApprovedText::Gone(gone));
 }
 
 /// The whole document can bring its files back too: from the archive, and

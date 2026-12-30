@@ -354,7 +354,8 @@ impl Store {
     /// Brings back one sub-file as it was at document revision `version`
     /// (named by its path then), as one new revision: its content then, at
     /// its path then. It works whether the file has since changed, been
-    /// renamed, been archived, or been archived and brought back.
+    /// renamed, been archived, or been archived and brought back, under any
+    /// name: the file is found by its history, so no second one is added.
     ///
     /// # Errors
     ///
@@ -503,8 +504,12 @@ fn plan_restore(
     let mut draft = draft_then(history, row, &then, &path_then)?;
     let rules = list.rules_for(&row.doc_type, Some(&path_then));
     draft.extra = super::legacy_keys::restored_file(&rules, draft.extra)?;
+    // The file itself, by its history, whatever its name is now (JD-179
+    // D-23); none when it is not in the document any more.
     let files = FileHistory::of(conn, &row.id)?;
-    let current = current_name(&files, &changes, version, &path_then)
+    let current = files
+        .now(&path_then, version)
+        .ok()
         .and_then(|name| {
             live.iter()
                 .find(|f| f.path.to_lowercase() == name.to_lowercase())
@@ -577,42 +582,6 @@ fn draft_then(
     let bytes = history.show(&then.commit_id, &format!("{folder}/{path}.md"))?;
     let text = String::from_utf8(bytes).map_err(|_| integrity(row))?;
     FileDraft::of(&text).ok_or_else(|| integrity(row))
-}
-
-/// The path, now, of the sub-file that was `path` at revision `since`,
-/// following its renames; `None` when it was archived since. One that came
-/// back to `path` itself is still that file, unless another one was made
-/// there (`files` tells them apart); one that came back elsewhere is not
-/// followed, so a restore adds a copy at `path`.
-fn current_name(
-    files: &FileHistory,
-    changes: &[RevisionFileRow],
-    since: u64,
-    path: &str,
-) -> Option<String> {
-    let mut name = path.to_lowercase();
-    let mut current = path.to_owned();
-    for change in changes.iter().filter(|c| c.revision > since && !c.main) {
-        match change.change {
-            FileChange::Renamed
-                if change
-                    .from_path
-                    .as_deref()
-                    .map(str::to_lowercase)
-                    .as_deref()
-                    == Some(name.as_str()) =>
-            {
-                change.path.clone_into(&mut current);
-                name = change.path.to_lowercase();
-            }
-            FileChange::Removed if change.path.to_lowercase() == name => {
-                let now = files.now(path, since).ok()?;
-                return (now.to_lowercase() == path.to_lowercase()).then(|| now.to_owned());
-            }
-            _ => {}
-        }
-    }
-    Some(current)
 }
 
 /// The IDs of the document a file leaves and the other one it joins.

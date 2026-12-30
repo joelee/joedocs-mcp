@@ -27,6 +27,9 @@ pub struct HistoryPage {
     pub total: u64,
     /// `start` for the next page, if there is one.
     pub next_start: Option<u64>,
+    /// In a file's history, the file's path inside the folder now; none
+    /// for the main file and when the file is not in the document any more.
+    pub file_now: Option<String>,
 }
 
 /// A diff between two revisions.
@@ -77,6 +80,7 @@ impl Store {
             next_start: (shown < row.revision).then_some(shown + 1),
             document: DocumentInfo::from(&row),
             revisions,
+            file_now: None,
         })
     }
 
@@ -152,6 +156,13 @@ impl Store {
         }
         let row = live_row(&self.conn, &parse_id(id)?)?;
         let lineage = lineage(&self.conn, &row, file)?;
+        let file_now = match lineage.iter().find(|change| has_file(change)) {
+            Some(last) if !last.main => FileHistory::of(&self.conn, &row.id)?
+                .now(&last.path, last.revision)
+                .ok()
+                .map(str::to_owned),
+            _ => None,
+        };
         let total = lineage.len() as u64;
         let offset = start - 1;
         let mut revisions = Vec::new();
@@ -182,6 +193,7 @@ impl Store {
             revisions,
             total,
             next_start: (shown < total).then_some(shown + 1),
+            file_now,
         })
     }
 

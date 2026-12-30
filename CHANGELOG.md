@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - **A release no longer waits for the macOS tests.** They run daily on the newest commit instead, because GitHub often has no Mac free, and one missing Mac made the whole CI run, and its badge, show as failed. Each release still builds its macOS (Apple silicon) archive on a Mac.
+- **Restore finds a file by its history** (JD-179), on the History tab, with `joedocs document restore-file` and over the admin API. A file that was archived, came back and was renamed since gets its old name and text back; before, a second file was added beside it. The dialog says so before you confirm.
 
 ### Fixed
 
