@@ -32,7 +32,7 @@ Ten palettes are built in, five light and five dark. Each is the palette [Omarch
 
 ## 3. Contrast
 
-JoeDocs makes about 29 colours from a palette's eight: page and card backgrounds, the side menu's panel (a shade towards the text colour, darker on light themes and lighter on dark ones) and its hover, borders, text, muted text, the accent, the ok, warning and bad colours with their soft backgrounds, diff lines, highlights, pills, icons and callouts. Every text colour, in every theme, reaches **4.5:1** contrast against what it sits on, and a pill's edge reaches 3:1. Contrast is measured on the colours as the browser paints them, in whole sRGB steps: a callout's tinted background, a mix of two colours, is rounded to whole steps as Chrome and Firefox round it.
+JoeDocs makes about 30 colours from a palette's eight: page and card backgrounds, the side menu's panel (a shade towards the text colour, darker on light themes and lighter on dark ones) and its hover, borders, text, muted text, the accent, the ok, warning and bad colours with their soft backgrounds, diff lines, highlights, pills, icons and callouts. Every text colour, in every theme, reaches **4.5:1** contrast against what it sits on, and a pill's edge reaches 3:1. Contrast is measured on the colours as the browser paints them, in whole sRGB steps: a callout's tinted background, a mix of two colours, is rounded to whole steps as Chrome and Firefox round it.
 
 - A palette's own colours are used as they are wherever they pass.
 - One that would not pass, such as Nord's red on its cards, is made lighter in a dark theme, or darker in a light one, 1% at a time in OKLCH lightness, until it does. Its hue stays the same.
@@ -48,7 +48,15 @@ JoeDocs makes about 29 colours from a palette's eight: page and card backgrounds
 
 Status is always written in words too, so no page relies on colour alone. Themes from the themes directory are held to the contrast rule but not to this distance.
 
-**A request for approval is orange in every theme** (0.7.9). The edge and glow of its card, its mark and its notice use one orange, `#e65100` in light themes and `#ff7a00` in dark ones, which a palette does not set. In every bundled theme it reaches 3:1 on the page and on a card, stays at least ΔE 15 from the warning and bad colours, and keeps the notice's text and links at 4.5:1. A theme from the themes directory is not checked against it.
+**What lights a card** (0.7.10). A document that asks for an approval shows in orange: the edge and glow of its card, its mark and its notice. One with open questions shows in blue-green. Neither colour comes from the eight, so that they never look like a flag, which has the warning colour. A theme can set them with two lines of its own (section 5); without them they are:
+
+| | Light themes | Dark themes |
+| --- | --- | --- |
+| A request for an approval | `#e65100` | `#ff7a00` |
+| Open questions | `#007c91` | `#2fd4f0` |
+
+- **In every theme** each reaches 3:1 on the page and on a card. One that does not is made darker in a light theme, or lighter in a dark one, as the other colours are. If no lightness reaches it, JoeDocs uses the text colour. So a colour that is hard to see never makes JoeDocs refuse the theme, but a line with a broken value such as `#e65` does (section 6).
+- **In the bundled themes** both also stay at least ΔE 15 from the warning colour, the bad colour and each other, and keep the text and links of a notice at 4.5:1. JoeDocs does not check these two for a theme of your own, so look at the Board and at a notice after you set them.
 
 ## 4. Choosing themes
 
@@ -87,7 +95,9 @@ Each `<name>.css` file is one theme, named `<name>`:
 - **Read as data, never as CSS.** JoeDocs never serves or copies the file. It reads only two kinds of line, and ignores every other line:
   - `color-scheme: light;` or `color-scheme: dark;`, the theme's mode;
   - `--oc-<key>: #rrggbb;`, one colour each.
-- **The eight required colours** are `background`, `foreground`, `accent`, `red`, `green`, `yellow`, `blue` and `purple`. Other `--oc-` keys are allowed and ignored. An `--oc-` value starting with `#` must be six hex digits, in either case.
+- **The eight required colours** are `background`, `foreground`, `accent`, `red`, `green`, `yellow`, `blue` and `purple`.
+- **Two optional colours** (0.7.10) are `request` and `questions`. A theme may have either, both or none.
+- **Other `--oc-` keys** are allowed and ignored. An `--oc-` value starting with `#` must be six hex digits, in either case.
 
 What each colour becomes:
 
@@ -101,6 +111,8 @@ What each colour becomes:
 | `red` | bad: rejected badges, danger actions, removed lines, failure callouts |
 | `blue` | info, abstract and todo callouts |
 | `purple` | example callouts |
+| `request` (optional) | a request for an approval: its card on the Board, its mark and its notice |
+| `questions` (optional) | open questions: their card on the Board, their mark and buttons |
 
 A complete file, `harbour-light.css`:
 
@@ -117,6 +129,8 @@ A complete file, `harbour-light.css`:
   --oc-purple: #7a4f9a;
 }
 ```
+
+To set the two optional colours as well, add one line for each, such as `--oc-request: #b04000;` and `--oc-questions: #5a45a8;`.
 
 The `:root { ... }` lines are there so the file is also valid CSS for other tools. JoeDocs ignores them.
 
@@ -209,8 +223,9 @@ A bundled palette ships in the binary, so it needs a licence that allows it and 
 2. **Its notice:** `<name>.LICENSE` beside it, saying where the palette comes from, what JoeDocs shows it as and the project its colours come from, followed by each licence in full (the upstream project's, then Omarchy's for a palette taken from Omarchy). It ships with the binary too: in the release archives' `licenses/themes/` and the images' `/usr/share/doc/joedocs/licenses/themes/`.
 3. **The list:** an entry in `BUNDLED` (`src/web/themes/mod.rs`), with its name and title, in alphabetical order. Names are stable once shipped.
 4. **The tests,** in `src/web/themes/generate.rs`:
-   - a row in `EXPECTED` with its 29 generated colours;
+   - a row in `EXPECTED` with its 31 generated colours;
    - the pair test, which checks every contrast pair;
+   - the test of the colours that light a card, which holds both at least ΔE 15 from warning, bad and each other;
    - the status test, which holds ok, warning and bad at least ΔE 15 apart. An exception goes in its `CLOSER` list, with a lower bound and a reason, and only with the maintainer's agreement.
 
    The tests that list themes (the catalogue's, the Appearance tab's in `tests/web.rs`, and `joedocs check`'s in `tests/admin.rs`) fail until they name it.

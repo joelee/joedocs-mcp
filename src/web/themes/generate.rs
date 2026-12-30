@@ -10,6 +10,10 @@
 //! is the mix of foreground into background nearest the background that
 //! passes. A palette for which that cannot be done is refused.
 //!
+//! Two colours light a card (`--request`, `--questions`). A palette may set
+//! them and need not. They never refuse a palette: one that no step makes
+//! visible takes the text's colour.
+//!
 //! **A new colour use adds its pair here** (`DESIGN.md` § Themes): the
 //! unit tests hold every pair, in the built-in colours and every bundled
 //! theme, to its figure.
@@ -53,11 +57,13 @@ pub(crate) enum Token {
     CalloutExample,
     NavBg,
     NavHover,
+    Request,
+    Questions,
 }
 
 impl Token {
     /// Every token, in the order `app.css` declares them.
-    pub(crate) const ALL: [Self; 29] = [
+    pub(crate) const ALL: [Self; 31] = [
         Self::Bg,
         Self::Surface,
         Self::Surface2,
@@ -87,6 +93,8 @@ impl Token {
         Self::CalloutExample,
         Self::NavBg,
         Self::NavHover,
+        Self::Request,
+        Self::Questions,
     ];
 
     /// The token's name, without the leading `--`.
@@ -121,6 +129,8 @@ impl Token {
             Self::CalloutExample => "callout-example",
             Self::NavBg => "nav-bg",
             Self::NavHover => "nav-hover",
+            Self::Request => "request",
+            Self::Questions => "questions",
         }
     }
 
@@ -168,7 +178,7 @@ pub(crate) struct Pair {
 
 /// The contrast text needs (WCAG 1.4.3).
 const TEXT: f64 = 4.5;
-/// The contrast a control's edge needs (WCAG 1.4.11).
+/// The contrast a control's edge or a mark needs (WCAG 1.4.11).
 const EDGE: f64 = 3.0;
 
 const fn pair(text: Token, ground: Ground, needs: f64, used: &'static str) -> Pair {
@@ -183,7 +193,7 @@ const fn pair(text: Token, ground: Ground, needs: f64, used: &'static str) -> Pa
 /// The pair list (JD-104 r7 § 9, read again against 0.6.5's `app.css` for
 /// JD-105). The numbers in errors are positions in this list, from 1.
 #[rustfmt::skip]
-pub(crate) const PAIRS: [Pair; 62] = [
+pub(crate) const PAIRS: [Pair; 66] = [
     pair(T::Text, On(T::Bg), TEXT, "body; headings and text outside cards"),
     pair(T::Text, On(T::Surface), TEXT, "cards, the top bar, tables, inputs, dialogs, menus, the document body"),
     pair(T::Text, On(T::Surface2), TEXT, "code and pre, table heads, a hovered row or menu item, the draft badge, the editor's toolbar"),
@@ -246,6 +256,10 @@ pub(crate) const PAIRS: [Pair; 62] = [
     pair(T::Muted, On(T::NavBg), TEXT, "muted text in the side menu (JD-108)"),
     pair(T::Accent, On(T::NavBg), TEXT, "links and the collapse button's icon in the side menu (JD-108)"),
     pair(T::Text, On(T::NavHover), TEXT, "a hovered link in the side menu (JD-108)"),
+    pair(T::Request, On(T::Bg), EDGE, "the edge of a card or notice that asks for an approval (JD-173)"),
+    pair(T::Request, On(T::Surface), EDGE, "the mark of a request for an approval"),
+    pair(T::Questions, On(T::Bg), EDGE, "the edge of a card with open questions, and of the bar below them (JD-179)"),
+    pair(T::Questions, On(T::Surface), EDGE, "the mark and the buttons of a question"),
 ];
 
 /// The six colours that are the palette's own, and the key each comes from.
@@ -256,6 +270,31 @@ const SOURCES: [(Token, &str); 6] = [
     (T::Bad, "red"),
     (T::CalloutInfo, "blue"),
     (T::CalloutExample, "purple"),
+];
+
+/// A colour that lights a card: a palette may set it, and it has a value of
+/// its own when the palette does not (JD-179 D-22).
+struct Light {
+    token: Token,
+    /// The palette's key, `--oc-<key>`.
+    key: &'static str,
+    /// Its value on a light theme, then on a dark one, as in `app.css`.
+    own: (Rgb, Rgb),
+}
+
+/// The colours that light a card. Omarchy's own `orange` is not taken for a
+/// request: in Lupine it is the blue of a flag.
+const LIGHTS: [Light; 2] = [
+    Light {
+        token: T::Request,
+        key: "request",
+        own: (Rgb([0xe6, 0x51, 0x00]), Rgb([0xff, 0x7a, 0x00])),
+    },
+    Light {
+        token: T::Questions,
+        key: "questions",
+        own: (Rgb([0x00, 0x7c, 0x91]), Rgb([0x2f, 0xd4, 0xf0])),
+    },
 ];
 
 /// The share of the foreground mixed into the background for the side
@@ -274,7 +313,7 @@ const ROUNDS: usize = 6;
 
 /// A full set of token values for one mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Tokens([Rgb; 29]);
+pub(crate) struct Tokens([Rgb; 31]);
 
 impl Tokens {
     /// A token's value.
@@ -368,7 +407,7 @@ pub(crate) fn generate(palette: &Palette) -> Result<Tokens, Refused> {
         Mode::Dark => Towards::Light,
         Mode::Light => Towards::Dark,
     };
-    let mut tokens = Tokens([bg; 29]);
+    let mut tokens = Tokens([bg; 31]);
     tokens.set(T::Text, fg);
     if let Some(first) = PAIRS.first()
         && tokens.contrast(first) < first.needs
@@ -436,6 +475,18 @@ pub(crate) fn generate(palette: &Palette) -> Result<Tokens, Refused> {
             break;
         }
     }
+    for light in &LIGHTS {
+        let own = match palette.mode() {
+            Mode::Light => light.own.0,
+            Mode::Dark => light.own.1,
+        };
+        let source = palette.get(light.key).unwrap_or(own);
+        let seen = (0..=100)
+            .map(|step| move_lightness(source, step, towards))
+            .find(|c| [bg, surface].iter().all(|on| contrast(*c, *on) >= EDGE));
+        // The text reaches more than that on both, or pair 1 or 2 failed.
+        tokens.set(light.token, seen.unwrap_or(fg));
+    }
     match tokens.first_failure() {
         Some((number, pair)) => Err(Refused::of(&tokens, number, pair)),
         None => Ok(tokens),
@@ -479,8 +530,8 @@ pub(crate) mod tests {
     /// The built-in light and dark values, read from `app.css`.
     pub(crate) fn joedocs() -> (Tokens, Tokens) {
         let css = include_str!("../assets/app.css");
-        let mut light = Tokens([Rgb::BLACK; 29]);
-        let mut dark = Tokens([Rgb::BLACK; 29]);
+        let mut light = Tokens([Rgb::BLACK; 31]);
+        let mut dark = Tokens([Rgb::BLACK; 31]);
         for token in Token::ALL {
             let start = format!("--{}:", token.name());
             let line = css
@@ -534,17 +585,17 @@ pub(crate) mod tests {
     /// `lch`), the rest as this generator gave them when they were bundled
     /// (JD-105 amendment 01, recorded in its work log).
     #[rustfmt::skip]
-    const EXPECTED: [(&str, [&str; 29]); 10] = [
-        ("catppuccin", ["#1e1e2e", "#252536", "#2c2d3e", "#cdd6f4", "#9ca2bd", "#383a4c", "#89b4fa", "#1e1e2e", "#2f334a", "#a6e3a1", "#323841", "#f9e2af", "#3a3842", "#f38ba8", "#3a2f41", "#374045", "#423346", "#625c59", "#333446", "#424b66", "#6b6f85", "#89b4fa", "#9ca2bd", "#f9e2af", "#252536", "#89b4fa", "#f5c2e7", "#232434", "#2e2f40"]),
-        ("catppuccin-latte", ["#eff1f5", "#e8ebef", "#e2e4ea", "#4c4f69", "#5b5e76", "#d7d9e0", "#0853e1", "#eff1f5", "#d4def0", "#1b7200", "#d7e4db", "#8b5501", "#e7e2da", "#c00532", "#e6d5dd", "#d0e0d4", "#e5ccd6", "#e5cfb0", "#dbdee4", "#b9c8e7", "#838699", "#0853e1", "#5b5e76", "#df8e1d", "#e8ebef", "#0a55e3", "#a5368b", "#eaecf1", "#e0e2e8"]),
-        ("nord", ["#2e3440", "#353b47", "#3c424e", "#d8dee9", "#b3b9c4", "#484e59", "#9abbdc", "#2e3440", "#3d4553", "#a3be8c", "#40484e", "#ebcb8b", "#47494e", "#f9959d", "#433f4a", "#444d51", "#48404c", "#646059", "#424854", "#4d5868", "#808691", "#9abbdc", "#b3b9c4", "#ebcb8b", "#353b47", "#94b5d6", "#cca5c4", "#333945", "#3d434f"]),
-        ("gruvbox-material", ["#282828", "#2f2e2c", "#363431", "#d4be98", "#b5a384", "#423e39", "#7daea3", "#282828", "#373b38", "#a9b665", "#3b3c32", "#d8a657", "#403a30", "#ff7b73", "#423431", "#404134", "#493634", "#5b4d37", "#3d3a35", "#494f49", "#817662", "#7daea3", "#b5a384", "#d8a657", "#2f2e2c", "#7daea3", "#d6899e", "#2d2c2b", "#373632"]),
-        ("tokyo-night", ["#1a1b26", "#20212d", "#252734", "#a9b1d6", "#9198b8", "#2f3240", "#7aa2f7", "#1a1b26", "#292e41", "#9ece6a", "#2d3233", "#e0af68", "#332f33", "#f7768e", "#362a37", "#323936", "#3e2d3b", "#4e433b", "#2b2d3b", "#39425d", "#666a83", "#7aa2f7", "#9198b8", "#e0af68", "#20212d", "#7aa2f7", "#ad8ee6", "#1e1f2b", "#272836"]),
-        ("flexoki-light", ["#fffcf0", "#f5f3e7", "#ece9de", "#100f0f", "#666460", "#dbd8ce", "#205ea6", "#fffcf0", "#e0e4e0", "#5e6e00", "#eaead6", "#806309", "#f1ebd2", "#b8352c", "#f1e2d6", "#e6e7cf", "#f0dcd0", "#eadba8", "#e2e0d5", "#bfc9cd", "#8c8a84", "#205ea6", "#666460", "#d0a215", "#f5f3e7", "#205ea6", "#ac3d79", "#f8f5e9", "#e9e7dc"]),
-        ("jade-horse", ["#142620", "#1c2e28", "#243630", "#dfede5", "#98a7a0", "#32443e", "#8bcbb1", "#142620", "#273e36", "#8bcbb1", "#273e36", "#c5cc91", "#2d3e32", "#d98e92", "#2f3832", "#2c443b", "#363b37", "#4f5d48", "#2c3e38", "#3d574e", "#677871", "#8bcbb1", "#98a7a0", "#c5cc91", "#1c2e28", "#96b7d0", "#b7a1c8", "#1a2c26", "#263832"]),
-        ("lupine", ["#fafafa", "#f1f1f1", "#e9e9e9", "#212121", "#626262", "#d9d9d9", "#2857de", "#fafafa", "#dee3f0", "#4a2fd0", "#e0deee", "#0363c6", "#d9e4ef", "#b100ad", "#edd9ec", "#dad6ec", "#ebcfeb", "#a9caeb", "#e0e0e0", "#c1cae2", "#8b8b8b", "#2857de", "#626262", "#026fde", "#f1f1f1", "#2b5be1", "#8343cf", "#f3f3f3", "#e6e6e6"]),
-        ("rose-pine", ["#faf4ed", "#f3eee8", "#ede7e4", "#575279", "#645f82", "#e2dcdc", "#2f6e79", "#faf4ed", "#e3e5e1", "#286983", "#dfe1de", "#8f5a04", "#f2e6d6", "#9b4c64", "#ede0dd", "#d7dbda", "#eadbd9", "#f0d6b2", "#e6e1df", "#ccd3d3", "#8b869e", "#2f6e79", "#645f82", "#ea9d34", "#f3eee8", "#2f6e79", "#715c89", "#f5efea", "#ebe5e3"]),
-        ("white", ["#ffffff", "#f5f5f5", "#ebebeb", "#000000", "#636363", "#d9d9d9", "#636363", "#ffffff", "#e8e8e8", "#3a3a3a", "#e2e2e2", "#4a4a4a", "#e4e4e4", "#2a2a2a", "#e1e1e1", "#dbdbdb", "#d9d9d9", "#c2c2c2", "#e0e0e0", "#cbcbcb", "#8c8c8c", "#636363", "#636363", "#4a4a4a", "#f5f5f5", "#1a1a1a", "#2e2e2e", "#f7f7f7", "#e8e8e8"]),
+    const EXPECTED: [(&str, [&str; 31]); 10] = [
+        ("catppuccin", ["#1e1e2e", "#252536", "#2c2d3e", "#cdd6f4", "#9ca2bd", "#383a4c", "#89b4fa", "#1e1e2e", "#2f334a", "#a6e3a1", "#323841", "#f9e2af", "#3a3842", "#f38ba8", "#3a2f41", "#374045", "#423346", "#625c59", "#333446", "#424b66", "#6b6f85", "#89b4fa", "#9ca2bd", "#f9e2af", "#252536", "#89b4fa", "#f5c2e7", "#232434", "#2e2f40", "#ff7a00", "#2fd4f0"]),
+        ("catppuccin-latte", ["#eff1f5", "#e8ebef", "#e2e4ea", "#4c4f69", "#5b5e76", "#d7d9e0", "#0853e1", "#eff1f5", "#d4def0", "#1b7200", "#d7e4db", "#8b5501", "#e7e2da", "#c00532", "#e6d5dd", "#d0e0d4", "#e5ccd6", "#e5cfb0", "#dbdee4", "#b9c8e7", "#838699", "#0853e1", "#5b5e76", "#df8e1d", "#e8ebef", "#0a55e3", "#a5368b", "#eaecf1", "#e0e2e8", "#e65100", "#007c91"]),
+        ("nord", ["#2e3440", "#353b47", "#3c424e", "#d8dee9", "#b3b9c4", "#484e59", "#9abbdc", "#2e3440", "#3d4553", "#a3be8c", "#40484e", "#ebcb8b", "#47494e", "#f9959d", "#433f4a", "#444d51", "#48404c", "#646059", "#424854", "#4d5868", "#808691", "#9abbdc", "#b3b9c4", "#ebcb8b", "#353b47", "#94b5d6", "#cca5c4", "#333945", "#3d434f", "#ff7a00", "#2fd4f0"]),
+        ("gruvbox-material", ["#282828", "#2f2e2c", "#363431", "#d4be98", "#b5a384", "#423e39", "#7daea3", "#282828", "#373b38", "#a9b665", "#3b3c32", "#d8a657", "#403a30", "#ff7b73", "#423431", "#404134", "#493634", "#5b4d37", "#3d3a35", "#494f49", "#817662", "#7daea3", "#b5a384", "#d8a657", "#2f2e2c", "#7daea3", "#d6899e", "#2d2c2b", "#373632", "#ff7a00", "#2fd4f0"]),
+        ("tokyo-night", ["#1a1b26", "#20212d", "#252734", "#a9b1d6", "#9198b8", "#2f3240", "#7aa2f7", "#1a1b26", "#292e41", "#9ece6a", "#2d3233", "#e0af68", "#332f33", "#f7768e", "#362a37", "#323936", "#3e2d3b", "#4e433b", "#2b2d3b", "#39425d", "#666a83", "#7aa2f7", "#9198b8", "#e0af68", "#20212d", "#7aa2f7", "#ad8ee6", "#1e1f2b", "#272836", "#ff7a00", "#2fd4f0"]),
+        ("flexoki-light", ["#fffcf0", "#f5f3e7", "#ece9de", "#100f0f", "#666460", "#dbd8ce", "#205ea6", "#fffcf0", "#e0e4e0", "#5e6e00", "#eaead6", "#806309", "#f1ebd2", "#b8352c", "#f1e2d6", "#e6e7cf", "#f0dcd0", "#eadba8", "#e2e0d5", "#bfc9cd", "#8c8a84", "#205ea6", "#666460", "#d0a215", "#f5f3e7", "#205ea6", "#ac3d79", "#f8f5e9", "#e9e7dc", "#e65100", "#007c91"]),
+        ("jade-horse", ["#142620", "#1c2e28", "#243630", "#dfede5", "#98a7a0", "#32443e", "#8bcbb1", "#142620", "#273e36", "#8bcbb1", "#273e36", "#c5cc91", "#2d3e32", "#d98e92", "#2f3832", "#2c443b", "#363b37", "#4f5d48", "#2c3e38", "#3d574e", "#677871", "#8bcbb1", "#98a7a0", "#c5cc91", "#1c2e28", "#96b7d0", "#b7a1c8", "#1a2c26", "#263832", "#ff7a00", "#2fd4f0"]),
+        ("lupine", ["#fafafa", "#f1f1f1", "#e9e9e9", "#212121", "#626262", "#d9d9d9", "#2857de", "#fafafa", "#dee3f0", "#4a2fd0", "#e0deee", "#0363c6", "#d9e4ef", "#b100ad", "#edd9ec", "#dad6ec", "#ebcfeb", "#a9caeb", "#e0e0e0", "#c1cae2", "#8b8b8b", "#2857de", "#626262", "#026fde", "#f1f1f1", "#2b5be1", "#8343cf", "#f3f3f3", "#e6e6e6", "#e65100", "#007c91"]),
+        ("rose-pine", ["#faf4ed", "#f3eee8", "#ede7e4", "#575279", "#645f82", "#e2dcdc", "#2f6e79", "#faf4ed", "#e3e5e1", "#286983", "#dfe1de", "#8f5a04", "#f2e6d6", "#9b4c64", "#ede0dd", "#d7dbda", "#eadbd9", "#f0d6b2", "#e6e1df", "#ccd3d3", "#8b869e", "#2f6e79", "#645f82", "#ea9d34", "#f3eee8", "#2f6e79", "#715c89", "#f5efea", "#ebe5e3", "#e65100", "#007c91"]),
+        ("white", ["#ffffff", "#f5f5f5", "#ebebeb", "#000000", "#636363", "#d9d9d9", "#636363", "#ffffff", "#e8e8e8", "#3a3a3a", "#e2e2e2", "#4a4a4a", "#e4e4e4", "#2a2a2a", "#e1e1e1", "#dbdbdb", "#d9d9d9", "#c2c2c2", "#e0e0e0", "#cbcbcb", "#8c8c8c", "#636363", "#636363", "#4a4a4a", "#f5f5f5", "#1a1a1a", "#2e2e2e", "#f7f7f7", "#e8e8e8", "#e65100", "#007c91"]),
     ];
 
     #[test]
@@ -698,51 +749,58 @@ pub(crate) mod tests {
         }
     }
 
-    /// The orange of a request for approval, light then dark, from `app.css`.
-    fn request() -> (Rgb, Rgb) {
-        let css = include_str!("../assets/app.css");
-        let line = css.lines().find(|line| line.starts_with("  --request:"));
-        let line = line.expect("app.css has no --request");
-        let hexes: Vec<Rgb> = line
-            .match_indices('#')
-            .filter_map(|(i, _)| line.get(i..i + 7).and_then(Rgb::parse))
-            .collect();
-        assert_eq!(hexes.len(), 2, "{line}");
-        (hexes[0], hexes[1])
-    }
-
-    /// JD-173 AMD01-D-08: one orange for every theme, seen on the page and
-    /// on a card, and told from the flag's yellow and the errors' red. Its
-    /// notice's ground keeps the text and the links readable.
+    /// JD-173 AMD01-D-08 and JD-179 D-22: the colours that light a card are
+    /// seen on the page and on a card, and told from the flag's yellow, the
+    /// errors' red and each other. A notice's ground keeps the text and the
+    /// links readable.
     #[test]
-    fn the_orange_of_a_request_stands_out_in_every_theme() {
+    fn the_colours_that_light_a_card_stand_out_in_every_theme() {
         let (light, dark) = joedocs();
         let mut themes = vec![("joedocs light", light), ("joedocs dark", dark)];
         themes.extend(BUNDLED.iter().map(|b| (b.name, tokens_of(b.name))));
         assert_eq!(themes.len(), 12);
-        let (on_light, on_dark) = request();
         for (name, tokens) in &themes {
-            let is_light = tokens.get(T::Bg).luminance() > tokens.get(T::Text).luminance();
-            let orange = if is_light { on_light } else { on_dark };
-            for ground in [T::Bg, T::Surface] {
-                let ratio = contrast(orange, tokens.get(ground));
-                assert!(ratio >= EDGE, "{name}: {ratio:.2}:1 on --{}", ground.name());
-            }
-            for other in [T::Warn, T::Bad] {
-                let distance = delta_e_2000(lab(orange), lab(tokens.get(other)));
-                let other = other.name();
-                assert!(distance >= 15.0, "{name}: {distance:.1} from --{other}");
-            }
-            // `.approval-notice` mixes 8% into the card's colour.
-            let ground = mix(tokens.get(T::Surface), orange, 0.08);
-            for words in [T::Text, T::Accent] {
-                let ratio = contrast(tokens.get(words), ground);
-                let words = words.name();
-                assert!(ratio >= TEXT, "{name}: --{words} is {ratio:.2}:1 on it");
+            for token in [T::Request, T::Questions] {
+                let (colour, own) = (tokens.get(token), token.name());
+                for ground in [T::Bg, T::Surface] {
+                    let ratio = contrast(colour, tokens.get(ground));
+                    let ground = ground.name();
+                    assert!(ratio >= EDGE, "{name}: --{own}, {ratio:.2}:1 on --{ground}");
+                }
+                for other in [T::Warn, T::Bad, T::Request, T::Questions] {
+                    if other == token {
+                        continue;
+                    }
+                    let distance = delta_e_2000(lab(colour), lab(tokens.get(other)));
+                    let other = other.name();
+                    assert!(
+                        distance >= 15.0,
+                        "{name}: --{own}, {distance:.1} from --{other}"
+                    );
+                }
+                // `.approval-notice` mixes 8% into the card's colour, as a
+                // callout does.
+                let ground = tokens.ground(Callout(token));
+                for words in [T::Text, T::Accent] {
+                    let ratio = contrast(tokens.get(words), ground);
+                    let words = words.name();
+                    assert!(ratio >= TEXT, "{name}: --{words}, {ratio:.2}:1 on --{own}");
+                }
             }
         }
         let css = include_str!("../assets/app.css");
         assert!(css.contains("color-mix(in srgb, var(--request) 8%, var(--surface))"));
+    }
+
+    /// The values a palette without the two lines gets are the ones
+    /// `app.css` has for the `joedocs` theme.
+    #[test]
+    fn the_colours_that_light_a_card_have_one_value_of_their_own() {
+        let (light, dark) = joedocs();
+        for own in &LIGHTS {
+            let css = (light.get(own.token), dark.get(own.token));
+            assert_eq!(css, own.own, "--{}", own.token.name());
+        }
     }
 
     #[test]
@@ -781,7 +839,7 @@ pub(crate) mod tests {
         for bundled in &BUNDLED {
             assert_eq!(tokens_of(bundled.name), tokens_of(bundled.name));
         }
-        assert_eq!(Token::ALL.len(), 29);
+        assert_eq!(Token::ALL.len(), 31);
         for (i, token) in Token::ALL.iter().enumerate() {
             assert_eq!(token.index(), i);
         }

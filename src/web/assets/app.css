@@ -29,9 +29,11 @@
   --ok-soft: light-dark(var(--l-ok-soft, #e4f3e9), var(--d-ok-soft, #1d3326));
   --warn: light-dark(var(--l-warn, #8a5a00), var(--d-warn, #f2c86b));
   --warn-soft: light-dark(var(--l-warn-soft, #fbf0d9), var(--d-warn-soft, #3a2f17));
-  /* A request for approval (JD-173 AMD01): one orange for every theme, no
-     theme colour yet. A test holds it apart from --warn and --bad. */
-  --request: light-dark(#e65100, #ff7a00);
+  /* What lights a card beside a flag: a request for an approval, orange
+     (JD-173), and open questions, blue-green (JD-179). A theme may set them.
+     A test holds them apart from --warn, --bad and each other. */
+  --request: light-dark(var(--l-request, #e65100), var(--d-request, #ff7a00));
+  --questions: light-dark(var(--l-questions, #007c91), var(--d-questions, #2fd4f0));
   --bad: light-dark(var(--l-bad, #a8261b), var(--d-bad, #ff9a8f));
   --bad-soft: light-dark(var(--l-bad-soft, #fbe6e3), var(--d-bad-soft, #3d2220));
   --added: light-dark(var(--l-added, #e3f4e7), var(--d-added, #1a3323));
