@@ -830,6 +830,8 @@ impl Store {
         row.archive_reason = Some(reason.clone());
         db::save_document(&tx, &row)?;
         db::unindex_document(&tx, &row)?;
+        // The answers nobody has sent yet go with it (JD-179 D-13).
+        db::clear_unsent_of_document(&tx, &row.id)?;
 
         let file = paths.home.join(&row.path);
         let mut journal = Journal::default();

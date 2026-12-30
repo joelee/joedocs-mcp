@@ -52,7 +52,7 @@ pub struct RestoredComment {
 }
 
 /// The comment `comment_id` names, its document and its row.
-fn found(
+pub(super) fn found(
     conn: &db::Connection,
     comment_id: &str,
 ) -> Result<(CommentId, DocumentRow, CommentRow), Error> {
@@ -103,8 +103,8 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Invalid`] for a malformed ID or empty or unchanged
-    /// content, [`Error::CommentNotFound`], [`Error::Archived`] for a
+    /// Returns [`Error::Invalid`] for a malformed ID, empty or unchanged
+    /// content or a comment that holds answers (JD-179 D-12), [`Error::CommentNotFound`], [`Error::Archived`] for a
     /// comment of an archived document, [`Error::CommentRemoved`],
     /// [`Error::CommentDenied`] for anyone but its author,
     /// [`Error::Integrity`], [`Error::TooLarge`], and storage errors.
@@ -124,6 +124,15 @@ impl Store {
         }
         if comment.removed_at.is_some() {
             return Err(Error::CommentRemoved(id.to_string()));
+        }
+        if db::is_answer_set(&self.conn, comment.id)? {
+            return Err(Error::invalid(
+                "comment_id",
+                format!(
+                    "{id} holds answers, which are not edited: the person who sent them \
+                     revokes them and sends them again"
+                ),
+            ));
         }
         let by_key =
             comment.author_key.is_some() && comment.author_key.as_deref() == actor.key_id();
@@ -195,6 +204,8 @@ impl Store {
     /// Returns [`Error::CommentDenied`] for an API key, [`Error::Invalid`]
     /// for a malformed ID or an empty reason, [`Error::CommentNotFound`],
     /// [`Error::Archived`], [`Error::CommentRemoved`],
+    /// [`Error::AnswersConflict`] for answers that are neither revoked nor
+    /// outdated and never accepted (JD-179 D-12),
     /// [`Error::Integrity`], and storage errors.
     pub fn remove_comment(
         &mut self,
@@ -213,6 +224,7 @@ impl Store {
         if comment.removed_at.is_some() {
             return Err(Error::CommentRemoved(id.to_string()));
         }
+        self.check_set_removal(&id, &row)?;
         let path = comment_path(&row, id.number());
         read_comment(&self.paths.home, &row, &comment, &path)?;
         let at = self.clock.now();
@@ -237,6 +249,7 @@ impl Store {
         comment.removed_reason = Some(reason);
         db::save_comment(&tx, &comment)?;
         db::unindex_comment(&tx, comment.id)?;
+        db::set_answers(&tx, comment.id, None)?;
         db::set_history_head(&tx, &commit_id)?;
         tx.commit()?;
         Ok(RemovedComment {
@@ -284,6 +297,10 @@ impl Store {
             id: row.id.clone(),
             path: path.clone(),
         })?;
+        let set = super::answers::set_in(&parsed.fields).map_err(|_| Error::Integrity {
+            id: row.id.clone(),
+            path: path.clone(),
+        })?;
         let at = self.clock.now();
         let restored_at = crate::clock::format_timestamp(at);
         let tx = self.conn.transaction()?;
@@ -307,6 +324,9 @@ impl Store {
         comment.removed_reason = None;
         db::save_comment(&tx, &comment)?;
         db::index_comment(&tx, comment.id, parsed.body)?;
+        if let Some(set) = &set {
+            db::set_answers(&tx, comment.id, Some(&set.answers))?;
+        }
         db::set_history_head(&tx, &commit_id)?;
         tx.commit()?;
         Ok(RestoredComment {

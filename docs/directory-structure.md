@@ -120,10 +120,11 @@
 │   │   ├── files.rs        Files of multi-file documents and the files each revision changed
 │   │   ├── comments.rs     Comment rows and their search index (comments, comment_fts, last_comment_seq; JD-137)
 │   │   ├── approvals.rs    Approval rows and the kind of each (approvals, last_approval_seq; JD-173)
+│   │   ├── answers.rs      The questions of live files, the sets of answers to them, and the unsent answers (questions, answer_sets, unsent_answers; JD-179)
 │   │   ├── links.rs        A document's front matter links: values shaped like IDs in its files, and other documents' values naming it (JD-122); the links table of links in text, and sub-files' headings (JD-138)
 │   │   ├── search.rs       Search index upkeep (doc_fts and the title index doc_titles) and the search query
 │   │   ├── suggest.rs      The top bar's suggestion queries: by ID, by title (doc_titles), by text, the title word list (JD-112)
-│   │   └── migrations/     Embedded .sql files (0001_core, 0002_audit, 0003_search, 0004_admin, 0005_files, 0006_web_sessions, 0007_users, 0008_sign_in_lock, 0009_user_marks, 0010_web_ui_config, 0011_key_names, 0012_titles, 0013_project_owner, 0014_status_changed, 0015_comments, 0016_doc_links, 0017_roles, 0018_file_created_key, 0019_approvals)
+│   │   └── migrations/     Embedded .sql files (0001_core, 0002_audit, 0003_search, 0004_admin, 0005_files, 0006_web_sessions, 0007_users, 0008_sign_in_lock, 0009_user_marks, 0010_web_ui_config, 0011_key_names, 0012_titles, 0013_project_owner, 0014_status_changed, 0015_comments, 0016_doc_links, 0017_roles, 0018_file_created_key, 0019_approvals, 0020_answers)
 │   ├── document/
 │   │   ├── mod.rs          Slugs and re-exports
 │   │   ├── id.rs           Project keys and DocumentId (JD-42)
@@ -221,6 +222,8 @@
 │       ├── beside.rs       What comments and approvals share: moving, archiving, checking and verifying the files kept beside a document's own
 │       ├── approvals_tests.rs, approving_tests.rs, stated_tests.rs Store tests of the approvals (modules of tests.rs)
 │       ├── comment_changes.rs Editing (its author only), removing and restoring a comment
+│       ├── answers.rs      Answers to a document's questions (JD-179): a person's form, saving, sending as a comment, accepting, returning and revoking
+│       ├── answer_status.rs Whether a question is still the same, where each set of answers stands, what waits, and what a form shows
 │       ├── comment_list.rs Listing a document's comments a page at a time (list_comments)
 │       ├── changes.rs      What changed in some documents and their reviews since a position (check_for_changes)
 │       ├── changes_tests.rs Store tests of what changed since a position (a module of tests.rs)
@@ -228,6 +231,7 @@
 │       ├── attention_tests.rs Store tests of resolving an attention flag (a module of tests.rs)
 │       ├── comments_tests.rs Store tests of comments (a module of tests.rs)
 │       ├── questions_tests.rs Store tests of the check on a question's marker (a module of tests.rs)
+│       ├── answers_tests.rs Store tests of the answers to questions (a module of tests.rs)
 │       ├── variables.rs    The server-filled ${...} variables in front matter (JD-102)
 │       ├── tests.rs        Store unit tests (temp vault, real git)
 │       ├── key_files_tests.rs, key_check_tests.rs, project_fields_tests.rs, convert_all_tests.rs Store tests of the key files, the key checks, the project fields and the conversion (modules of tests.rs)

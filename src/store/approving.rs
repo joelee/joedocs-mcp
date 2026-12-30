@@ -402,7 +402,7 @@ impl Store {
 
     /// The signed-in person `actor` is, read again now, and their role on
     /// `row`'s project, which must allow `needed`.
-    fn person(
+    pub(super) fn person(
         &self,
         actor: &Actor,
         row: &DocumentRow,

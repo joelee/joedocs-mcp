@@ -20,6 +20,8 @@
 
 mod admin_files;
 mod admin_tokens;
+mod answer_status;
+mod answers;
 mod approval_replay;
 mod approvals;
 mod approving;
@@ -80,6 +82,14 @@ use std::sync::Arc;
 pub use admin_files::{MoveOptions, MovedFile};
 pub use admin_tokens::{
     AdminRefusal, CreatedAdminToken, LOCK_SECONDS, MAX_FAILED_LOGINS, OpenedSession, WebSession,
+};
+pub use answer_status::{
+    AnswerFrom, AnswerStatus, AnsweredFile, EarlierAnswer, FormQuestion, ShownAnswer, StandingSet,
+    Waiting, WaitingQuestion,
+};
+pub use answers::{
+    AnswerChange, AnswerForm, AnswerPage, AnswersResponse, ChangedAnswers, SaveAnswers,
+    SendAnswers, question_address,
 };
 pub use approvals::{
     APPROVAL_KEYS, APPROVALS_DIR, APPROVALS_PATTERN, Approval, ApprovalId, ApprovalPage,
@@ -206,6 +216,21 @@ pub enum Error {
     /// refused as `permission_denied`.
     #[error("{0}")]
     CommentDenied(String),
+    /// A person's answers do not stand as the call needs them, or changed
+    /// since the page showed them (JD-179 D-14, D-17): refused as
+    /// `conflict`.
+    #[error("{message}")]
+    AnswersConflict {
+        /// The document's ID.
+        document: String,
+        /// The ID of the comment that holds the answers, when it is about
+        /// sent ones.
+        comment: Option<String>,
+        /// Where those stand.
+        status: Option<AnswerStatus>,
+        /// What stands in the way.
+        message: String,
+    },
     /// The person's role does not allow it (JD-148 D-08): refused as
     /// `403 role_required`, with the role needed.
     #[error("{0}")]
@@ -446,6 +471,7 @@ impl Error {
                 | Self::Conflict { .. }
                 | Self::AttentionChanged { .. }
                 | Self::RequestChanged { .. }
+                | Self::AnswersConflict { .. }
                 | Self::ProjectConflict { .. }
                 | Self::KeyFileConflict { .. }
                 | Self::FrontMatterKey { .. }

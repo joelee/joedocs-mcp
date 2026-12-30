@@ -79,6 +79,7 @@ pub fn index_document(
         &fts_title(&row.title, fields),
         body,
     )?;
+    super::answers::index_questions(conn, &row.id, None, body)?;
     super::links::index_main_links(conn, &row.id, body)
 }
 
@@ -113,6 +114,7 @@ pub fn unindex_document(conn: &Connection, row: &DocumentRow) -> rusqlite::Resul
         "DELETE FROM doc_fields WHERE document_id = ?1 AND file_id IS NULL",
         [&row.id],
     )?;
+    super::answers::unindex_main_questions(conn, &row.id)?;
     super::links::unindex_main_links(conn, &row.id)?;
     unindex_text(conn, fts_rowid(row.project_id, row.seq))
 }
@@ -146,6 +148,7 @@ pub fn index_file(
         &fts_title(&file.path, fields),
         body,
     )?;
+    super::answers::index_questions(conn, &file.document_id, Some(file.id), body)?;
     super::links::index_file_links(conn, &file.document_id, file.id, body)
 }
 
@@ -156,6 +159,7 @@ pub fn index_file(
 /// Returns an error when a statement fails.
 pub fn unindex_file(conn: &Connection, file_id: i64) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM doc_fields WHERE file_id = ?1", [file_id])?;
+    super::answers::unindex_file_questions(conn, file_id)?;
     super::links::unindex_file_links(conn, file_id)?;
     unindex_text(conn, file_fts_rowid(file_id))
 }
@@ -174,7 +178,8 @@ fn fts_title(name: &str, fields: &Fields) -> String {
 }
 
 /// Deletes every document, file, revision and search entry, before a
-/// rebuild. Projects, keys and the audit log are kept.
+/// rebuild. Projects, keys, the audit log and the answers nobody has sent
+/// yet are kept.
 ///
 /// # Errors
 ///
@@ -182,7 +187,7 @@ fn fts_title(name: &str, fields: &Fields) -> String {
 pub fn clear_documents(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "DELETE FROM doc_fields; DELETE FROM doc_fts; DELETE FROM doc_titles; DELETE FROM revision_files;
-         DELETE FROM doc_links;
+         DELETE FROM doc_links; DELETE FROM questions; DELETE FROM answer_sets;
          DELETE FROM comment_fts; DELETE FROM comments; DELETE FROM approvals;
          DELETE FROM document_files; DELETE FROM revisions; DELETE FROM documents;",
     )

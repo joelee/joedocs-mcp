@@ -276,10 +276,7 @@ impl Store {
         // In the order the live store added them, so they get its IDs.
         comments.sort_by_key(|comment| comment.order);
         for comment in comments {
-            let id = db::insert_comment(&tx, &comment.row)?;
-            if let Some(body) = &comment.body {
-                db::index_comment(&tx, id, body)?;
-            }
+            comment.index(&tx)?;
         }
         for approval in &approvals {
             db::insert_approval(&tx, approval)?;

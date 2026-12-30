@@ -132,6 +132,21 @@ impl From<store::Error> for ToolError {
             E::AttentionChanged { id, .. } | E::RequestChanged { id, .. } => {
                 Self::new("conflict", message).with("document_id", id)
             }
+            E::AnswersConflict {
+                document,
+                comment,
+                status,
+                ..
+            } => {
+                let mut error = Self::new("conflict", message).with("document_id", document);
+                if let Some(comment) = comment {
+                    error = error.with("comment_id", comment);
+                }
+                if let Some(status) = status {
+                    error = error.with("status", status.as_str());
+                }
+                error
+            }
             E::Conflict { id, current, .. } => Self::new("conflict", message)
                 .with("document_id", id)
                 .with("current_revision", current),

@@ -81,6 +81,9 @@ mod changes;
 #[path = "questions_tests.rs"]
 mod questions;
 
+#[path = "answers_tests.rs"]
+mod answers;
+
 /// A history that delegates to git but can be told to fail commits, or
 /// its `head`, and counts its reads.
 struct Flaky {

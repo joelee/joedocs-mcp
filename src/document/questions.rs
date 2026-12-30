@@ -88,6 +88,38 @@ impl Kind {
         }
     }
 
+    /// Its name where it is stored: `text`, `number`, `yesno`, `select` or
+    /// `select-strict`.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        let word = self.word();
+        word.strip_prefix("type:").unwrap_or(word)
+    }
+
+    /// The kind with that [`Kind::name`], and `choices` where it has them.
+    #[must_use]
+    pub fn named(name: &str, choices: Vec<String>) -> Option<Self> {
+        match name {
+            "text" => Some(Self::Text),
+            "number" => Some(Self::Number),
+            "yesno" => Some(Self::YesNo),
+            "select" | "select-strict" => Some(Self::Select {
+                choices,
+                strict: name == "select-strict",
+            }),
+            _ => None,
+        }
+    }
+
+    /// Its choices, when it has any.
+    #[must_use]
+    pub fn choices(&self) -> Option<&[String]> {
+        match self {
+            Self::Select { choices, .. } => Some(choices),
+            Self::Text | Self::Number | Self::YesNo => None,
+        }
+    }
+
     /// Its word in a marker.
     fn word(&self) -> &'static str {
         match self {
