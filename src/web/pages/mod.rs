@@ -1,6 +1,7 @@
 //! The pages: one module per workspace, each with its handlers and the
 //! Askama structs of its templates.
 
+mod answers;
 mod approvals;
 mod archive;
 mod attention;
@@ -502,10 +503,6 @@ pub(crate) fn page(
         Route::History(id) => history::history(store, state, request, session, id),
         Route::Diff(id) => history::diff(store, request, session, id),
         Route::Download(id) => document::download(store, request, id),
-        Route::Comments(id) => comments::list(store, state, request, session, id),
-        Route::Approvals(id, route) => approvals::page(store, state, request, session, id, *route),
-        Route::CommentRemove(id, n) => comments::remove(store, request, session, id, *n),
-        Route::CommentRestore(id, n) => comments::restore(store, session, id, *n),
         Route::Print(id) => document::print(store, state, request, session, id),
         Route::Search => search::page(store, request, session),
         Route::SearchSuggest => search::suggest(store, request, session),
@@ -565,6 +562,25 @@ pub(crate) fn page(
         Route::ProjectRole(name) => project_roles::set(store, request, session, name),
         Route::Check => maintenance::check(store, state, session),
         Route::Reindex => maintenance::reindex(store, session),
+        _ => said_page(store, state, route, request, session),
+    }
+}
+
+/// A route of what people say of a document: its comments, the approvals
+/// of it and the answers to its questions.
+fn said_page(
+    store: &mut Store,
+    state: &WebState,
+    route: &Route,
+    request: &WebRequest,
+    session: &Session,
+) -> Result<Response, WebError> {
+    match route {
+        Route::Comments(id) => comments::list(store, state, request, session, id),
+        Route::Approvals(id, route) => approvals::page(store, state, request, session, id, *route),
+        Route::Answers(id, route) => answers::page(store, request, session, id, *route),
+        Route::CommentRemove(id, n) => comments::remove(store, request, session, id, *n),
+        Route::CommentRestore(id, n) => comments::restore(store, session, id, *n),
         _ => Err(WebError::new(
             StatusCode::NOT_FOUND,
             "not_found",

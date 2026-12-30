@@ -16,6 +16,8 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 
+#[path = "web/answers.rs"]
+mod answers;
 #[path = "web/approvals.rs"]
 mod approvals;
 #[path = "common/codes.rs"]
@@ -21871,6 +21873,37 @@ const ROLE_ACTIONS: &[RoleAction] = &[
         "/admin/documents/JD-3/comments",
         &[("content", "Hi.")],
         303,
+    ),
+    (2, "GET", "/admin/documents/JD-3/answers", &[], 200),
+    (
+        2,
+        "POST",
+        "/admin/documents/JD-3/answers",
+        &[("revision", "1"), ("base", "0"), ("answers", "[]")],
+        200,
+    ),
+    // Allowed, and refused as JD-3 asks nothing and comment 1 answers
+    // nothing.
+    (
+        2,
+        "POST",
+        "/admin/documents/JD-3/answers/submit",
+        &[("revision", "1"), ("state", "x")],
+        409,
+    ),
+    (
+        2,
+        "POST",
+        "/admin/documents/JD-3/answers/feedback",
+        &[("revision", "1"), ("state", "x")],
+        409,
+    ),
+    (
+        2,
+        "POST",
+        "/admin/documents/JD-3/answers/1/revoke",
+        &[],
+        400,
     ),
     (3, "GET", "/admin/documents/new", &[], 200),
     (3, "GET", "/admin/documents/JD-2/edit", &[], 200),
