@@ -8,6 +8,31 @@
   // they change) can hide what is there for browsers without them.
   document.documentElement.classList.add("js");
 
+  // The page shows what its address says (JD-178). htmx marks the history
+  // entries it makes and loads the page again on Back and Forward between
+  // them, but only from the moment it listens. Pressed before that, on a
+  // page still loading, they change nothing but the address: so the address
+  // the page was loaded from is compared with the one it has now, here and
+  // once htmx listens, and the page is loaded again when they differ.
+  const catchUpWithAddress = () => {
+    const loaded = performance.getEntriesByType("navigation")[0]?.name ?? "";
+    if (!history.state?.htmx || !loaded.startsWith(`${location.origin}/`)) {
+      return;
+    }
+    const { pathname, search } = new URL(loaded);
+    if (pathname !== location.pathname || search !== location.search) {
+      location.reload();
+    }
+  };
+  catchUpWithAddress();
+  document.addEventListener("htmx:after:process", (event) => {
+    // The whole page is processed once, right after htmx starts to listen;
+    // later it is the part a request replaced, when the addresses may differ.
+    if (event.target === document.body) {
+      catchUpWithAddress();
+    }
+  });
+
   const THEME_KEY = "joedocs-theme";
   const WIDTH_KEY = "joedocs-width";
   const MENU_KEY = "joedocs-menu";

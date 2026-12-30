@@ -478,6 +478,18 @@ impl Driver {
         self.open(capabilities).await
     }
 
+    /// Opens a headless browser session whose commands never wait for a
+    /// page to load, so a script can run in one that is still loading.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "a test needs it; the showcase does not")
+    )]
+    pub async fn unwaited_session(&self) -> TestResult<Session> {
+        let mut capabilities = self.browser.capabilities();
+        capabilities["pageLoadStrategy"] = json!("none");
+        self.open(capabilities).await
+    }
+
     /// Opens a browser session in a visible window, `width` x `height` to
     /// start with (the window manager may give it another size).
     #[cfg_attr(

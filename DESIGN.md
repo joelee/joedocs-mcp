@@ -19,7 +19,7 @@ Design rules for the admin web interface (`src/web/`, `templates/`). Plans and c
 
   The Board (JD-70, JD-71), Documents, Search and Archive use them; a typed filter (Search's front matter) is a chip too, while it holds text. A page that filters reuses them, and the shared server-side parts that build their choices and refuse unknown values, rather than building its own controls.
 - **A page whose filter is one switch shows it on one line** (0.7.3, JD-148 amendment 02): the label `Filter:` and the switch (`.filter-line`), with no filter bar, panel, chip, count or Clear all, as the switch itself shows whether it is on. The address and the live region work as for any filter. The Users page and a project's Roles section do this.
-- **The address holds the view.** Several values are one comma-separated key (`?project=a,b`), each value URL-encoded, and values at their defaults are left out. Repeated keys are also read. An address naming an unknown value is refused with `400` and a way back. Filters apply as they change, and the address follows, so a view can be shared and reloaded.
+- **The address holds the view.** Several values are one comma-separated key (`?project=a,b`), each value URL-encoded, and values at their defaults are left out. Repeated keys are also read. An address naming an unknown value is refused with `400` and a way back. Filters apply as they change, and the address follows, so a view can be shared and reloaded. Back and Forward load the page the address names, never the old one under a new address, also when pressed before the page's scripts have run (0.7.10, JD-178: `catchUpWithAddress` in `app.js`).
 
 ## Look and structure
 
