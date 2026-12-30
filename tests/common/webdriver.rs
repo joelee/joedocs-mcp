@@ -191,10 +191,59 @@ pub fn http() -> TestResult<reqwest::Client> {
         .build()?)
 }
 
+/// The longest path a browser makes in its driver's folder: the socket
+/// Chrome keeps for its profile.
+const BROWSER_SOCKET: &str = "/.org.chromium.Chromium.XXXXXX/SingletonSocket";
+
+/// How long a socket's path may be: macOS allows 104 bytes with the end
+/// mark, Linux 108.
+const SOCKET_PATH: usize = 100;
+
+/// What a driver's folder is called: this and six characters.
+const FOLDER_PREFIX: &str = "jd";
+
+/// Where the drivers' folders go: `temp`, or `/tmp` when a browser's socket
+/// would get too long a path there, as in macOS's own temporary folder.
+fn folder_base(temp: PathBuf) -> PathBuf {
+    let own = "/".len() + FOLDER_PREFIX.len() + 6;
+    if temp.as_os_str().len() + own + BROWSER_SOCKET.len() < SOCKET_PATH {
+        temp
+    } else {
+        PathBuf::from("/tmp")
+    }
+}
+
+/// The temporary folder of one driver and its browser, removed when
+/// dropped. The browser can outlive its driver for a moment, still writing
+/// there, so the removal is tried again until it holds.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new() -> TestResult<Self> {
+        let folder = tempfile::Builder::new()
+            .prefix(FOLDER_PREFIX)
+            .tempdir_in(folder_base(std::env::temp_dir()))?;
+        Ok(Self(folder.keep()))
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let started = Instant::now();
+        while std::fs::remove_dir_all(&self.0).is_err() && self.0.exists() {
+            if started.elapsed() > Duration::from_secs(10) {
+                eprintln!("could not remove {}", self.0.display());
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
 /// What one start of a driver came to.
 enum Launch {
-    /// It reported its port.
-    Started(Child, u16),
+    /// It reported its port; the folder is its own.
+    Started(Child, u16, Folder),
     /// It exited first: what it printed, and how it exited.
     Exited(String),
     /// It reported no port within the time limit, and was stopped.
@@ -223,11 +272,14 @@ impl Printed {
 
 /// Starts the driver once and waits up to `limit` for its port. Threads
 /// read its stdout and stderr to the end, so a chatty browser never fills
-/// a pipe, keeping what they read for the error.
+/// a pipe, keeping what they read for the error. The driver and its browser
+/// write their temporary files to a folder of their own.
 fn launch(browser: Browser, program: &Path, args: &[&str], limit: Duration) -> TestResult<Launch> {
     let (name, variable) = browser.driver();
+    let folder = Folder::new()?;
     let mut child = Command::new(program)
         .args(args)
+        .env("TMPDIR", &folder.0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -275,7 +327,7 @@ fn launch(browser: Browser, program: &Path, args: &[&str], limit: Duration) -> T
         )))
     };
     match rx.recv_timeout(limit) {
-        Ok(port) => Ok(Launch::Started(child, port)),
+        Ok(port) => Ok(Launch::Started(child, port, folder)),
         Err(mpsc::RecvTimeoutError::Disconnected) => {
             // Its stdout closed without a port: it exited, is exiting, or
             // closed it and stays (JD-137 AMD01-REQ-08), so it is waited
@@ -303,12 +355,13 @@ fn launch(browser: Browser, program: &Path, args: &[&str], limit: Duration) -> T
     }
 }
 
-/// A running driver, stopped when dropped.
+/// A running driver, stopped when dropped; its folder goes after it.
 pub struct Driver {
     browser: Browser,
     child: Child,
     port: u16,
     http: reqwest::Client,
+    folder: Folder,
 }
 
 impl Drop for Driver {
@@ -335,11 +388,11 @@ impl Driver {
         args: &[&str],
         limit: Duration,
     ) -> TestResult<Self> {
-        let (child, port) = match launch(browser, program, args, limit)? {
-            Launch::Started(child, port) => (child, port),
+        let (child, port, folder) = match launch(browser, program, args, limit)? {
+            Launch::Started(child, port, folder) => (child, port, folder),
             Launch::TimedOut(output) => return Err(output.into()),
             Launch::Exited(first) => match launch(browser, program, args, limit)? {
-                Launch::Started(child, port) => (child, port),
+                Launch::Started(child, port, folder) => (child, port, folder),
                 Launch::TimedOut(second) | Launch::Exited(second) => {
                     return Err(
                         format!("{second}\n(retried once; the first attempt: {first})").into(),
@@ -352,6 +405,7 @@ impl Driver {
             child,
             port,
             http: http()?,
+            folder,
         };
         driver.wait_ready().await?;
         Ok(driver)
@@ -359,6 +413,16 @@ impl Driver {
 
     fn url(&self, path: &str) -> String {
         format!("http://127.0.0.1:{}{path}", self.port)
+    }
+
+    /// The folder the driver and its browser write their temporary files
+    /// to: the driver's `TMPDIR`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "a test looks there; the showcase does not")
+    )]
+    pub fn folder(&self) -> &Path {
+        &self.folder.0
     }
 
     /// The driver's process ID: the browser it starts is its child.
@@ -823,7 +887,22 @@ fn base64_decode(text: &str) -> TestResult<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{base64_decode, port_in};
+    use std::path::{Path, PathBuf};
+
+    use super::{base64_decode, folder_base, port_in};
+
+    /// JD-179 STEP-01: macOS's own temporary folder is too long for a
+    /// browser's socket inside a driver's folder inside a run's.
+    #[test]
+    fn a_long_temporary_folder_is_not_used() {
+        for (temp, used) in [
+            ("/tmp", "/tmp"),
+            ("/tmp/jdb.a1B2c3", "/tmp/jdb.a1B2c3"),
+            ("/var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/T", "/tmp"),
+        ] {
+            assert_eq!(folder_base(PathBuf::from(temp)), Path::new(used), "{temp}");
+        }
+    }
 
     #[test]
     fn ports_are_read_from_both_drivers() {

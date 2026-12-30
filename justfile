@@ -58,7 +58,18 @@ test:
 # Not part of `just ci`: CI runs it in its own `browser` job.
 # The page scripts in headless Chrome and Firefox (needs chromedriver, geckodriver and both browsers)
 test-browser:
-    cargo nextest run --locked --test browser --run-ignored only
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # One temporary folder for the whole run, removed at the end whatever the
+    # result: a test that is killed cannot remove its own. Its path stays
+    # short, because a browser's socket in it may have only 104 characters on
+    # macOS. Failing tests' screenshots go to target/browser-screenshots.
+    base="${TMPDIR:-/tmp}"
+    [ "${#base}" -le 20 ] || base=/tmp
+    run=$(mktemp -d "${base%/}/jdb.XXXXXX")
+    remove() { rm -rf -- "$run" 2>/dev/null || { sleep 2; rm -rf -- "$run"; }; }
+    trap 'remove || echo "test-browser: could not remove $run" >&2' EXIT
+    TMPDIR="$run" cargo nextest run --locked --test browser --run-ignored only
 
 # Run tests under coverage; fails below 80% line coverage
 coverage:

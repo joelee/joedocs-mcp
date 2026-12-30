@@ -469,6 +469,98 @@ async fn driver_that_never_reports_its_port_names_the_time_limit() -> TestResult
     })
 }
 
+/// JD-179 STEP-01: every start gives the driver a `TMPDIR` of its own, and
+/// a driver that never comes up leaves none of them behind.
+#[tokio::test]
+async fn a_driver_that_fails_leaves_no_folder() -> TestResult<()> {
+    let dir = TempDir::new()?;
+    let folders = dir.path().join("folders");
+    let program = stand_in_driver(
+        dir.path(),
+        &format!(
+            "echo \"$TMPDIR\" >> '{}'\nmkdir -p \"$TMPDIR/profile/cache\"\nexit 3",
+            folders.display()
+        ),
+    )?;
+    if Driver::start_program(Browser::Chrome, &program, &[], WAIT)
+        .await
+        .is_ok()
+    {
+        return Err("the stand-in driver started".into());
+    }
+    let used = std::fs::read_to_string(&folders)?;
+    let used: Vec<&Path> = used.lines().map(Path::new).collect();
+    ensure(used.len() == 2 && used[0] != used[1], || {
+        format!("not a folder of its own for each start: {used:?}")
+    })?;
+    for folder in used {
+        ensure(folder != std::env::temp_dir(), || {
+            format!("the driver ran in the shared {}", folder.display())
+        })?;
+        ensure(!folder.exists(), || {
+            format!("{} is left behind", folder.display())
+        })?;
+    }
+    Ok(())
+}
+
+/// The sockets in `dir` and below it.
+fn sockets_in(dir: &Path) -> TestResult<Vec<PathBuf>> {
+    use std::os::unix::fs::FileTypeExt as _;
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            found.extend(sockets_in(&entry.path())?);
+        } else if kind.is_socket() {
+            found.push(entry.path());
+        }
+    }
+    Ok(found)
+}
+
+/// JD-179 STEP-01: what a browser writes to the temporary folder goes to
+/// its driver's own, which is gone once the driver has stopped. A socket's
+/// path there stays short enough for macOS.
+async fn a_browser_leaves_no_folder(browser: Browser) -> TestResult<()> {
+    let driver = Driver::start(browser).await?;
+    let folder = driver.folder().to_path_buf();
+    let session = driver.session().await?;
+    session.goto("about:blank").await?;
+    let written = std::fs::read_dir(&folder)?.count();
+    ensure(written > 0, || {
+        format!("{browser} wrote nothing to {}", folder.display())
+    })?;
+    let sockets = sockets_in(&folder)?;
+    ensure(browser == Browser::Firefox || !sockets.is_empty(), || {
+        format!("{browser} made no socket in {}", folder.display())
+    })?;
+    for socket in sockets {
+        let length = socket.as_os_str().len();
+        ensure(length < 100, || {
+            format!("{} has {length} characters", socket.display())
+        })?;
+    }
+    drop(session);
+    drop(driver);
+    ensure(!folder.exists(), || {
+        format!("{} is left behind", folder.display())
+    })
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_leaves_no_temporary_folder() -> TestResult<()> {
+    a_browser_leaves_no_folder(Browser::Chrome).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_leaves_no_temporary_folder() -> TestResult<()> {
+    a_browser_leaves_no_folder(Browser::Firefox).await
+}
+
 /// JD-137 AMD01-06 (JD-139 LOW-02): a driver that closes its stdout
 /// without a port and stays alive fails start-up as a timeout within the
 /// limit, with its output, started once, and is killed and reaped. The
