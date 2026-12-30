@@ -12,6 +12,7 @@
 //! runtime.
 
 mod admin_api;
+mod answer_tools;
 mod approval_tools;
 mod auth;
 mod change_tools;

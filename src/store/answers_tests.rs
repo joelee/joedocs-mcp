@@ -1299,3 +1299,114 @@ fn a_set_is_one_commit_and_its_comment_reads_well() {
     assert_eq!(last.trailer("JoeDocs-Comment"), Some("JD-1-1"));
     assert_eq!(last.trailer("JoeDocs-Comment-Action"), Some("accept"));
 }
+
+/// What changed in JD-1 since `at`, for changes at most `seconds` old.
+fn changes(fx: &Fixture, at: Position, seconds: Option<u64>) -> Changes {
+    let followed = Followed {
+        at,
+        reviews: Vec::new(),
+    };
+    let max_age = seconds.map(std::time::Duration::from_secs);
+    fx.store
+        .changes_since(&[followed], max_age, &|_| true)
+        .unwrap()
+}
+
+/// The answers reported of JD-1, by comment.
+fn reported(answer: &Changes) -> Vec<(u64, AnswerStatus)> {
+    let of = |change: &DocumentChange| change.answers.clone();
+    let made = answer.changes.first().map(of).unwrap_or_default();
+    made.iter().map(|made| (made.number, made.status)).collect()
+}
+
+/// AC-13: sent and revoked count from their own number, each set once; an
+/// accept or a return is no change; and a position without the number, as
+/// one of 0.7.9, reports none.
+#[test]
+fn answers_count_from_their_own_number() {
+    use AnswerStatus::{Feedback, Revoked, Submitted};
+    let mut fx = asking();
+    answer(&mut fx, "wendy", &[("D-02", "Below")]);
+    let first = submit(&mut fx, "wendy");
+    answer(&mut fx, "carl", &[("D-01", "Red")]);
+    try_send(&mut fx, "carl", true).unwrap();
+    give_back(&mut fx, &first).unwrap();
+    revoke(&mut fx, "wendy", &first).unwrap();
+    answer(&mut fx, "alice", &[("D-02", "Above")]);
+    let third = submit(&mut fx, "alice");
+    accept(&mut fx, &third).unwrap();
+    assert_eq!(fx.store.last_answers("JD-1").unwrap(), 4);
+
+    let known = |last_answers| Position {
+        document_id: "JD-1".into(),
+        revision: Some(2),
+        last_comment: Some(3),
+        last_approval: Some(0),
+        last_answers,
+    };
+    for (last_answers, expected) in [
+        (Some(0), vec![(2, Feedback), (1, Revoked), (3, Submitted)]),
+        (Some(1), vec![(2, Feedback), (1, Revoked), (3, Submitted)]),
+        (Some(2), vec![(1, Revoked), (3, Submitted)]),
+        (Some(3), vec![(3, Submitted)]),
+        (Some(4), vec![]),
+        (None, vec![]),
+    ] {
+        let answer = changes(&fx, known(last_answers), None);
+        assert_eq!(reported(&answer), expected, "{last_answers:?}");
+        assert_eq!(answer.documents[0].now.at, known(Some(4)));
+    }
+    let answer = changes(&fx, known(Some(5)), None);
+    assert_eq!(answer.ahead, ["JD-1"]);
+
+    // Those of a removed comment are not reported, as the comment is not.
+    let ops = Actor::new("ops", "joedocs-cli");
+    fx.store.remove_comment(&ops, &first, "wrong").unwrap();
+    let answer = changes(&fx, known(Some(0)), None);
+    assert_eq!(reported(&answer), [(2, Feedback), (3, Submitted)]);
+}
+
+#[test]
+fn reported_answers_are_cut_and_aged_as_comments_are() {
+    use AnswerStatus::{Revoked, Submitted};
+    let mut fx = asking();
+    let known = || Position {
+        document_id: "JD-1".into(),
+        revision: Some(2),
+        last_comment: Some(0),
+        last_approval: Some(0),
+        last_answers: Some(0),
+    };
+    for _ in 0..=MAX_LISTED_CHANGES {
+        answer(&mut fx, "wendy", &[("D-02", "Below")]);
+        let id = submit(&mut fx, "wendy");
+        revoke(&mut fx, "wendy", &id).unwrap();
+    }
+    let most = MAX_LISTED_CHANGES as u64;
+    let answer_given = changes(&fx, known(), None);
+    assert!(answer_given.changes[0].more_answers);
+    let expected: Vec<_> = (2..=most + 1).map(|n| (n, Revoked)).collect();
+    assert_eq!(reported(&answer_given), expected);
+
+    // One sent and one revoked since; the one revoked was sent before.
+    answer(&mut fx, "wendy", &[("D-02", "Below")]);
+    let before = submit(&mut fx, "wendy");
+    fx.clock.advance(600);
+    revoke(&mut fx, "wendy", &before).unwrap();
+    answer(&mut fx, "wendy", &[("D-02", "Above")]);
+    let last = submit(&mut fx, "wendy");
+    let recent = changes(&fx, known(), Some(300));
+    assert!(recent.passed_over);
+    let expected = [(most + 2, Revoked), (most + 3, Submitted)];
+    assert_eq!(reported(&recent), expected);
+    assert!(!recent.changes[0].more_answers);
+    let newest = crate::clock::format_timestamp(fx.clock.now());
+    assert_eq!(recent.changes[0].at(), Some(newest.as_str()));
+
+    // A revoke that is too old is passed over too.
+    revoke(&mut fx, "wendy", &last).unwrap();
+    fx.clock.advance(600);
+    let none = changes(&fx, known(), Some(300));
+    assert!(none.passed_over);
+    assert_eq!(none.changes, []);
+}

@@ -753,8 +753,9 @@ async fn check_for_changes_names_new_approvals_and_withdrawals() {
     assert_eq!(
         start["documents"],
         json!([{"document_id": PLAN, "revision": 3, "last_comment": 0, "last_approval": 0,
+                "last_answers": 0,
                 "reviews": [{"document_id": "JD-2", "revision": 1, "last_comment": 0,
-                             "last_approval": 0}]}])
+                             "last_approval": 0, "last_answers": 0}]}])
     );
     approve(&server, Some(AMENDMENT), "REQUEST-TEXT", revision).unwrap();
     let signed = json!({"document_id": "JD-2", "set": {"status": "done", "signed_off_by": "Joe"}});

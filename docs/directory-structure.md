@@ -144,6 +144,7 @@
 │   │   ├── user_api.rs     The admin API's user routes: sign-in, setup, me, devices, users
 │   │   ├── auth.rs         Bearer key middleware and Caller
 │   │   ├── tools.rs        Tool parameters, results and handlers
+│   │   ├── answer_tools.rs respond_to_answers' parameters and result, and the answers of a comment
 │   │   ├── approval_tools.rs list_approvals' parameters and result
 │   │   ├── change_tools.rs check_for_changes' parameters and result, and its position to send back
 │   │   ├── comment_tools.rs The comment tools' parameters and results (add_comment, edit_comment, list_comments)
@@ -265,6 +266,7 @@
     ├── key_rename.rs       Renaming a front matter key across a project: documents and files, all or nothing
     ├── licence_notices.rs  about.toml agrees with deny.toml and the release targets; the template keeps its NOTICE marker; both release workflows install cargo-about with its command
     ├── mcp.rs              Every tool over HTTP, grants, Host/Origin, serve
+    ├── mcp/answers.rs      Answers to questions: what list_comments gives of them, respond_to_answers, and answers in the change reports (a module of mcp.rs)
     ├── mcp/approvals.rs    Approvals: what a key's writes record, list_approvals, and approvals in the change reports (a module of mcp.rs)
     ├── mcp/events.rs       The MCP Events extension on the wire (a module of mcp.rs)
     ├── mcp/questions.rs    A mistake in a question's marker, refused by every writing tool (a module of mcp.rs)

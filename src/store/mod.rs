@@ -102,8 +102,8 @@ pub use audit::{AuditPage, AuditRequest, MAX_AUDIT_LIMIT};
 pub use backup::Snapshot;
 pub use changes::{
     AttentionChange, Changes, DocumentChange, Followed, MAX_CHECKED_DOCUMENTS,
-    MAX_FOLLOWED_REVIEWS, MAX_LISTED_CHANGES, NewApprovalMade, NewCommentMade, NewRevision,
-    Position, Standing, Stands, StatusChange,
+    MAX_FOLLOWED_REVIEWS, MAX_LISTED_CHANGES, NewAnswersMade, NewApprovalMade, NewCommentMade,
+    NewRevision, Position, Standing, Stands, StatusChange,
 };
 pub use check::CheckReport;
 pub use comment_changes::{EditedComment, RemovedComment, RestoredComment};

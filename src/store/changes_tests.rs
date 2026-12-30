@@ -19,6 +19,7 @@ fn at(id: &str, revision: u64, last_comment: u64) -> Position {
         revision: Some(revision),
         last_comment: Some(last_comment),
         last_approval: Some(0),
+        last_answers: Some(0),
     }
 }
 

@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 
 - **Questions in a document** (JD-179): an agent marks a question with an HTML comment after it, such as `<!-- ua:D-01 select:Red,Green default:Red -->`, which JoeDocs, Obsidian and GitHub hide. A write that adds a mistake in a marker is refused, over MCP, in the web editor and by an upload, with the line, what is wrong and a correct example; the editor's preview says it before you save. See [Questions](docs/reference/documents.md#questions).
+- **Agents get answers as data** (JD-179): `list_comments` gives a comment that holds a person's answers an `answers` object, with each question, the answer, the comment on it, whether the person confirmed it, and where the answers stand. The new tool `respond_to_answers` accepts them, or returns them with a question; after an agent accepted them they can no longer be revoked. An answer is never an approval. `check_for_changes` takes and gives `last_answers` and reports answers sent and revoked, and so does the event `document.changed` (beta). See [Answers to questions](docs/reference/mcp-tools.md#answers-to-questions).
 
 ### Changed
 

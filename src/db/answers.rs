@@ -164,6 +164,8 @@ pub struct AnswerSet {
     pub user: Option<String>,
     /// Whether the comment is removed.
     pub removed: bool,
+    /// When it was sent (UTC).
+    pub sent_at: String,
     /// The set.
     pub row: AnswerSetRow,
 }
@@ -407,6 +409,7 @@ fn set_from_row(row: &Row<'_>) -> rusqlite::Result<AnswerSet> {
         author: row.get(1)?,
         user: row.get(2)?,
         removed: row.get(3)?,
+        sent_at: row.get(21)?,
         row: AnswerSetRow {
             comment: row.get(4)?,
             file: row.get(5)?,
@@ -436,7 +439,7 @@ pub fn answer_sets_of(conn: &Connection, document_id: &str) -> rusqlite::Result<
                 s.comment_id, s.file, s.revision, s.feedback, s.role, s.answers, s.sent_seq,
                 s.accepted_at, s.accepted_by, s.accepted_by_key,
                 s.returned_at, s.returned_by, s.returned_by_key, s.returned_question,
-                s.revoked_at, s.revoked_by, s.revoked_seq
+                s.revoked_at, s.revoked_by, s.revoked_seq, c.created_at
          FROM answer_sets s JOIN comments c ON c.id = s.comment_id
          WHERE c.document_id = ?1 ORDER BY c.number",
     )?;
