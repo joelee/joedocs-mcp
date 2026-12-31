@@ -20,26 +20,26 @@ fn sample() -> &'static str {
     &sample[..end.unwrap_or(sample.len())]
 }
 
-const WIDE: (u32, u32) = (1280, 1000);
-const PHONE: (u32, u32) = (390, 844);
+pub(super) const WIDE: (u32, u32) = (1280, 1000);
+pub(super) const PHONE: (u32, u32) = (390, 844);
 
 /// A document of two questions, the second needed.
-const TWO: &str = "Which one? <!-- ua:D-1 select:Red,Green default:Green -->\n\nWhat else? <!-- ua:D-2 required -->\n";
+pub(super) const TWO: &str = "Which one? <!-- ua:D-1 select:Red,Green default:Green -->\n\nWhat else? <!-- ua:D-2 required -->\n";
 
-async fn open_document(page: &Page, id: &str) -> TestResult<()> {
+pub(super) async fn open_document(page: &Page, id: &str) -> TestResult<()> {
     page.goto(&format!("/admin/documents/{id}")).await
 }
 
 /// The ID of the question the panel shows, or an empty string.
 const OPEN: &str = "const p = document.querySelector('[data-ua-panel]'); return p && !p.hidden ? p.querySelector('[data-ua-form]:not([hidden])').dataset.uaForm : '';";
 
-async fn text(s: &Session, script: &str) -> TestResult<String> {
+pub(super) async fn text(s: &Session, script: &str) -> TestResult<String> {
     let value = s.run(script, &[]).await?;
     Ok(value.as_str().unwrap_or_default().to_owned())
 }
 
 /// The words of the first element that matches `css`, or an empty string.
-async fn words(s: &Session, css: &str) -> TestResult<String> {
+pub(super) async fn words(s: &Session, css: &str) -> TestResult<String> {
     text(
         s,
         &format!(
@@ -51,7 +51,7 @@ async fn words(s: &Session, css: &str) -> TestResult<String> {
 }
 
 /// Waits until the words of the first `css` hold `said`.
-async fn wait_words(s: &Session, css: &str, said: &str) -> TestResult<()> {
+pub(super) async fn wait_words(s: &Session, css: &str, said: &str) -> TestResult<()> {
     let script = format!(
         "return (document.querySelector({})?.textContent || '').replace(/\\s+/g, ' ').includes({});",
         json!(css),
@@ -63,7 +63,7 @@ async fn wait_words(s: &Session, css: &str, said: &str) -> TestResult<()> {
     }
 }
 
-async fn wait_open(s: &Session, id: &str) -> TestResult<()> {
+pub(super) async fn wait_open(s: &Session, id: &str) -> TestResult<()> {
     let is = OPEN.replace("return ", "const open = ") + &format!(" return open === '{id}';");
     s.wait_for(&format!("question {id} in the panel"), &is, WAIT)
         .await?;
@@ -89,7 +89,7 @@ async fn wait_saved(s: &Session) -> TestResult<()> {
 }
 
 /// The answers of the last comment on `id`, by question.
-async fn last_sent(page: &Page, id: &str) -> TestResult<Value> {
+pub(super) async fn last_sent(page: &Page, id: &str) -> TestResult<Value> {
     let listed = page
         .server
         .mcp("list_comments", json!({ "document_id": id }))
@@ -102,7 +102,7 @@ async fn last_sent(page: &Page, id: &str) -> TestResult<Value> {
 }
 
 /// Presses Tab until the focus is on an element that matches `css`.
-async fn tab_to(s: &Session, css: &str) -> TestResult<()> {
+pub(super) async fn tab_to(s: &Session, css: &str) -> TestResult<()> {
     let there = format!("return document.activeElement.matches({});", json!(css));
     for _ in 0..80 {
         if s.run(&there, &[]).await? == json!(true) {
@@ -223,7 +223,7 @@ async fn answer_by_keyboard(page: &Page, size: (u32, u32)) -> TestResult<()> {
 }
 
 /// Clicks the first `css` with the pointer.
-async fn point(s: &Session, css: &str) -> TestResult<()> {
+pub(super) async fn point(s: &Session, css: &str) -> TestResult<()> {
     s.run(
         "document.querySelector(arguments[0]).scrollIntoView({ block: 'nearest', behavior: 'instant' });",
         &[json!(css)],
@@ -1039,6 +1039,7 @@ macro_rules! in_both {
         }
     };
 }
+pub(super) use in_both;
 
 in_both!(
     chrome_the_keyboard_answers_every_question,

@@ -983,6 +983,17 @@ td > :is(button.ua, .ua-said):only-child { margin-left: 0; }
 .ua-cap-old { background: var(--surface-2); color: var(--muted); border-style: dashed; }
 .ua-side-state { margin: 0 0 var(--space-2); }
 
+/* A set of answers on the Comments tab; accepted ones stand at the top. */
+.ua-status { margin: var(--space-2) 0; overflow-wrap: anywhere; }
+/* The top bar has two rows there. */
+@media (max-width: 720px) { .ua-answers { scroll-margin-top: 8rem; } }
+.ua-pins { margin-bottom: var(--space-4); padding: var(--space-3); border: 1px solid var(--ok); border-radius: var(--radius-lg); background: var(--ok-soft); }
+.ua-pins > summary { cursor: pointer; }
+.ua-pins > summary h2 { display: inline; margin: 0; font-size: 1.1rem; }
+.ua-pins[open] > summary { margin-bottom: var(--space-3); }
+.ua-rest { margin: 0 0 var(--space-3); font-size: 1.1rem; }
+.ua-pinned-from { padding: var(--space-2) var(--space-4); border: 1px dashed var(--border); border-radius: var(--radius); overflow-wrap: anywhere; }
+
 .ua-panel { position: fixed; z-index: 4; right: var(--space-4); bottom: calc(var(--space-4) + var(--ua-bar, 0px)); width: 20rem; max-height: calc(100dvh - var(--topbar-h) - var(--ua-bar, 0px) - var(--space-8)); margin: 0; overflow-y: auto; overscroll-behavior: contain; scroll-padding-bottom: 5rem; padding: var(--space-4); border: 1px solid var(--accent); border-radius: var(--radius-lg); background: var(--surface); box-shadow: 0 10px 30px -10px light-dark(rgb(0 0 0 / 0.3), rgb(0 0 0 / 0.8)); }
 .ua-form { display: grid; gap: var(--space-3); margin: 0; }
 .ua-bar[hidden], .ua-panel[hidden], .ua-form[hidden] { display: none; }

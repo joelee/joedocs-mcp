@@ -16,6 +16,8 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 
+#[path = "web/answer_cards.rs"]
+mod answer_cards;
 #[path = "web/answering.rs"]
 mod answering;
 #[path = "web/answers.rs"]
@@ -11775,7 +11777,7 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
     // editor's quick-link picker and Revert, and its amendment 01 the
     // Markdown help; JD-159's amendment 01 Upload; JD-179 the check before
     // sending answers, and Revoke.
-    assert_eq!(dialogs, 33, "every dialog is checked");
+    assert_eq!(dialogs, 34, "every dialog is checked");
     Ok(())
 }
 

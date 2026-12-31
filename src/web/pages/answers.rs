@@ -141,7 +141,7 @@ fn send(
 
 /// `POST /admin/documents/{id}/answers/{n}/revoke`: takes the person's
 /// answers in comment `n` back, and shows the file they answer, where they
-/// can be corrected.
+/// can be corrected, or the comment when that file has left the document.
 fn revoke(
     store: &mut Store,
     session: &Session,
@@ -158,7 +158,15 @@ fn revoke(
         .map_err(|e| refused_with_link(&e, &back, "Back to the comments"))?;
     let file = match &revoked.set.file {
         AnsweredFile::File(file) => Some(file.as_str()),
-        AnsweredFile::Main | AnsweredFile::Gone(_) => None,
+        AnsweredFile::Main => None,
+        AnsweredFile::Gone(_) => {
+            return Ok(redirect(&super::comments::shown_at(
+                &revoked.document_id,
+                "revoked",
+                number,
+                None,
+            )));
+        }
     };
     Ok(redirect(&link(
         &format!("/admin/documents/{}", revoked.document_id),

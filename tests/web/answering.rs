@@ -25,7 +25,7 @@ fn sample() -> String {
 
 /// The element of `html` whose opening tag holds `attribute`, with all that
 /// is in it, or an empty string.
-fn element<'h>(html: &'h str, attribute: &str) -> &'h str {
+pub(super) fn element<'h>(html: &'h str, attribute: &str) -> &'h str {
     let Some(found) = html.find(attribute) else {
         return "";
     };
@@ -49,12 +49,12 @@ fn element<'h>(html: &'h str, attribute: &str) -> &'h str {
 }
 
 /// The opening tag of an element.
-fn opening(element: &str) -> &str {
+pub(super) fn opening(element: &str) -> &str {
     element.find('>').map_or("", |end| &element[..=end])
 }
 
 /// The words of `html`, its tags left out.
-fn words(html: &str) -> String {
+pub(super) fn words(html: &str) -> String {
     let mut text = String::new();
     let mut tag = false;
     for c in html.chars() {
@@ -95,14 +95,14 @@ fn top(html: &str) -> String {
     words(element(html, "data-ua-top"))
 }
 
-async fn page_of(browser: &Browser<'_>, path: &str) -> TestResult<String> {
+pub(super) async fn page_of(browser: &Browser<'_>, path: &str) -> TestResult<String> {
     let reply = browser.server.get(path, Some(&browser.cookie)).await?;
     assert_eq!(reply.status, 200, "{path}: {}", reply.body);
     Ok(reply.body)
 }
 
 /// IDs that `html` has more than once.
-fn repeated_ids(html: &str) -> Vec<String> {
+pub(super) fn repeated_ids(html: &str) -> Vec<String> {
     let mut seen = HashSet::new();
     tags(html)
         .iter()

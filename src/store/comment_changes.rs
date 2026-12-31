@@ -125,15 +125,7 @@ impl Store {
         if comment.removed_at.is_some() {
             return Err(Error::CommentRemoved(id.to_string()));
         }
-        if db::is_answer_set(&self.conn, comment.id)? {
-            return Err(Error::invalid(
-                "comment_id",
-                format!(
-                    "{id} holds answers, which are not edited: the person who sent them \
-                     revokes them and sends them again"
-                ),
-            ));
-        }
+        self.check_no_answers(&id.to_string(), &comment)?;
         let by_key =
             comment.author_key.is_some() && comment.author_key.as_deref() == actor.key_id();
         let by_user =
@@ -192,6 +184,21 @@ impl Store {
             comment_id: id.to_string(),
             edited_at,
         })
+    }
+
+    /// Refuses to edit `comment`, whose ID is `id`, when it holds answers
+    /// (JD-179 D-12).
+    pub(crate) fn check_no_answers(&self, id: &str, comment: &CommentRow) -> Result<(), Error> {
+        if !db::is_answer_set(&self.conn, comment.id)? {
+            return Ok(());
+        }
+        Err(Error::invalid(
+            "comment_id",
+            format!(
+                "{id} holds answers, which are not edited: the person who sent them \
+                 revokes them and sends them again"
+            ),
+        ))
     }
 
     /// Removes a live comment, as an administrator: its file leaves the

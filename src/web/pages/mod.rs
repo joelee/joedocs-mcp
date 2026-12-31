@@ -1,6 +1,7 @@
 //! The pages: one module per workspace, each with its handlers and the
 //! Askama structs of its templates.
 
+mod answer_cards;
 mod answering;
 mod answers;
 mod approvals;

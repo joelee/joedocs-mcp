@@ -506,13 +506,13 @@ impl Control {
 }
 
 /// Where answers stand, as a capsule: its word and its class.
-struct Capsule {
-    word: &'static str,
-    class: &'static str,
+pub(super) struct Capsule {
+    pub(super) word: &'static str,
+    pub(super) class: &'static str,
 }
 
 impl Capsule {
-    fn of(status: AnswerStatus) -> Self {
+    pub(super) fn of(status: AnswerStatus) -> Self {
         let (word, class) = match status {
             AnswerStatus::Submitted => ("Submitted", "ua-cap-sent"),
             AnswerStatus::Feedback => ("Feedback", "badge-warn"),
