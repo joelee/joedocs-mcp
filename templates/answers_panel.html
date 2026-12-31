@@ -18,7 +18,7 @@
   {% if view.locked %}
   <div class="ua-sealed">
     {% if let Some(sent) = view.sent %}<p><span class="badge ua-cap {{ sent.capsule.class }}">{{ sent.capsule.word }}</span> in <a href="{{ sent.href }}">{{ sent.id }}</a></p>{% endif %}
-    <p class="ua-given"><strong>{% if q.said.trim().is_empty() %}No answer{% else %}{{ q.said }}{% endif %}</strong>{% if q.is_suggested() %} (suggested, not confirmed){% endif %}</p>
+    <p class="ua-given"><strong>{% if q.said.trim().is_empty() %}No answer{% else %}{{ q.said }}{% endif %}</strong>{% if q.is_suggested() %} (suggested, not confirmed){% else if q.is_previous() %} (your answer from before the question changed, not confirmed){% endif %}</p>
     {% if !q.comment.trim().is_empty() %}<p class="hint">Comment: {{ q.comment }}</p>{% endif %}
     {% if view.accepted %}<p class="hint">Accepted answers stay as they are until the agent changes the questions.</p>
     {% else if view.sent.is_some() %}<p><button type="button" class="secondary" commandfor="ua-revoke" command="show-modal">Amend answers</button></p>{% endif %}

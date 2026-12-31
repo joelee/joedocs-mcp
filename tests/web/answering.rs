@@ -350,16 +350,17 @@ async fn sent_answers_are_read_only_and_say_where_they_stand() -> TestResult<()>
 
 #[tokio::test]
 async fn a_question_that_changed_asks_for_another_look() -> TestResult<()> {
-    let (server, alice, _) = start_with_two_users_on(asking).await?;
-    let alice = Browser::of(&server, "alice", &alice).await?;
+    let (server, passwords) = server_with_people().await?;
+    let carl = Browser::of(&server, "carl", &passwords[2]).await?;
+    let rita = Browser::of(&server, "rita", &passwords[1]).await?;
     let given = [
         ("D-1", Some("Red"), "", 0),
         ("D-2", Some("no"), "", 0),
         ("D-3", Some("7"), "", 0),
         ("D-4", Some("Left"), "", 0),
     ];
-    alice.save(&given).await?;
-    alice.send(SUBMIT).await?;
+    carl.save(&given).await?;
+    carl.send(SUBMIT).await?;
     rewrite(
         &server,
         &ASKED
@@ -370,7 +371,7 @@ async fn a_question_that_changed_asks_for_another_look() -> TestResult<()> {
                 "select:Top,Bottom -->\n- New? <!-- ua:D-6 yesno -->",
             ),
     )?;
-    let html = page_of(&alice, PAGE).await?;
+    let html = page_of(&carl, PAGE).await?;
     assert_eq!(html_problems(&html), Vec::<String>::new());
     assert_eq!(
         top(&html),
@@ -415,18 +416,33 @@ async fn a_question_that_changed_asks_for_another_look() -> TestResult<()> {
     }
 
     // Sent as feedback, what is open stays open.
-    alice.send(FEEDBACK).await?;
-    let html = page_of(&alice, PAGE).await?;
+    carl.send(FEEDBACK).await?;
+    let html = page_of(&carl, PAGE).await?;
     assert!(
         top(&html).starts_with("Feedback You sent feedback as JD-1-2"),
         "{}",
         top(&html)
     );
     assert!(question_form(&html, "D-1").contains("<input"));
+    // Who reads them is told which answers nobody confirmed.
+    let earlier = "Answer from before the question changed, not confirmed: Red";
+    let html = page_of(&rita, PAGE).await?;
+    assert_eq!(words(element(&html, "id=\"q-D-1\"")), earlier);
+    assert_eq!(words(element(&html, "id=\"q-D-2\"")), "Answered: No");
+    let ask = AnswersResponse::Return("Which one?");
+    beside(&server)?.respond_to_answers(&agent(), "JD-1-2", ask)?;
+    let html = page_of(&carl, PAGE).await?;
+    assert_eq!(words(button(&html, "D-1")), "Not confirmed: Red");
+    assert_eq!(words(button(&html, "D-2")), "Sent: No");
+    let form = words(question_form(&html, "D-1"));
+    let said = "Red (your answer from before the question changed, not confirmed)";
+    assert!(form.contains(said), "{form}");
+    let side = words(element(&html, "data-ua-side"));
+    assert!(side.contains("Red, not confirmed"), "{side}");
 
     // Revoked, the answers are filled in to correct.
-    alice.post(&REVOKE.replace("/1/", "/2/"), &[]).await?;
-    let html = page_of(&alice, PAGE).await?;
+    carl.post(&REVOKE.replace("/1/", "/2/"), &[]).await?;
+    let html = page_of(&carl, PAGE).await?;
     assert_eq!(
         top(&html),
         "Revoked You revoked JD-1-2 . Its answers are filled in: correct them and submit again. Continue"

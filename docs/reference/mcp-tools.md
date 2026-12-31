@@ -70,7 +70,15 @@ Each entry of `questions` has:
 - `id` and `question`, the question as it was asked;
 - `answer`, as text: a choice, the person's own words, `yes` or `no`, or a number. Left out when there is none;
 - `comment`, when the person wrote one. It may change what the answer means;
-- `confirmed`: `false` for a suggestion, or for an answer from before the question changed, that the person left as it was, and for a question left open;
+- `from`: where that answer comes from. Left out when there is none:
+
+  | `from` | What it is |
+  | --- | --- |
+  | `person` | The person gave it to this question, or confirmed it |
+  | `suggestion` | Your own suggestion, which they left as it was |
+  | `earlier` | What they answered before the question changed. They have not confirmed it for the question as it is now, so the question is open: never act on it |
+
+- `confirmed`: `true` when the person gave the answer to this question. `false` for a suggestion, for an earlier answer, and for a question left open;
 - `changed`: whether the file asks something else under this ID now.
 
 **Accept before you act.** `respond_to_answers` accepts answers, or returns them with a question. Until they are accepted the person can revoke them, and after that nobody can. Answers that are `revoked` or `outdated`, or that another key accepted, are not yours to act on.

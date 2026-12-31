@@ -6,7 +6,8 @@ use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
 use super::ToolError;
-use crate::store::{self, AnsweredFile, AnswersResponse, ChangedAnswers, StandingSet};
+use crate::db::SentAnswer;
+use crate::store::{self, AnswerFrom, AnsweredFile, AnswersResponse, ChangedAnswers, StandingSet};
 
 /// Arguments of `respond_to_answers`.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -125,6 +126,31 @@ pub struct AnswersOut {
     pub questions: Vec<AnsweredQuestionOut>,
 }
 
+/// Where an answer comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FromOut {
+    /// The person gave it to this question, or confirmed it.
+    Person,
+    /// The question suggests it, and the person left it as it was.
+    Suggestion,
+    /// The person gave it before the question changed, and has not looked
+    /// at it since. The question is open: never act on this answer.
+    Earlier,
+}
+
+impl FromOut {
+    fn of(said: &SentAnswer) -> Option<Self> {
+        said.answer.as_ref()?;
+        match AnswerFrom::sent(said) {
+            AnswerFrom::Own => Some(Self::Person),
+            AnswerFrom::Previous => Some(Self::Earlier),
+            AnswerFrom::Suggested => Some(Self::Suggestion),
+            AnswerFrom::Nothing => None,
+        }
+    }
+}
+
 /// A question, and what a person said to it.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct AnsweredQuestionOut {
@@ -136,12 +162,17 @@ pub struct AnsweredQuestionOut {
     /// number, as text. Absent when there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
+    /// Where that answer comes from: `person`, `suggestion`, or `earlier`,
+    /// their answer from before the question changed, which nobody has
+    /// confirmed for the question as it is now. Absent when there is no
+    /// answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<FromOut>,
     /// The person's comment on it, which may change what the answer means.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
-    /// Whether the person gave this answer. False: it is your suggestion,
-    /// or their answer from before the question changed, and they left it
-    /// as it was; or they left the question open.
+    /// Whether the person gave this answer to this question. False: `from`
+    /// says what it is, or they left the question open.
     pub confirmed: bool,
     /// Whether the file asks something else under this ID now.
     pub changed: bool,
@@ -180,6 +211,7 @@ impl AnswersOut {
                 .into_iter()
                 .map(|said| AnsweredQuestionOut {
                     changed: changed.contains(&said.id),
+                    from: FromOut::of(&said),
                     id: said.id,
                     question: said.asked.text,
                     answer: said.answer,

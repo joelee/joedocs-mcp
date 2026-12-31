@@ -267,10 +267,12 @@ impl<'a> Standing<'a> {
     fn said(&self, set: &StandingSet, said: &SentAnswer) -> Option<Control> {
         let answer = said.answer.as_deref().filter(|a| !a.trim().is_empty())?;
         let label = short(&label(&said.asked.kind, answer), CONTROL_CHARS);
-        let text = if said.confirmed {
-            format!("Answered: {label}")
-        } else {
-            format!("Suggestion taken: {label}")
+        let text = match AnswerFrom::sent(said) {
+            AnswerFrom::Previous => {
+                format!("Answer from before the question changed, not confirmed: {label}")
+            }
+            AnswerFrom::Suggested => format!("Suggestion taken: {label}"),
+            AnswerFrom::Own | AnswerFrom::Nothing => format!("Answered: {label}"),
         };
         let from = format!(
             "{} in {}-{}",
@@ -874,6 +876,8 @@ impl<'a> QuestionView<'a> {
             ("ua", "Answer".to_owned())
         } else if self.from == AnswerFrom::Nothing {
             ("ua", "Not answered".to_owned())
+        } else if self.from == AnswerFrom::Previous {
+            ("ua", format!("Not confirmed: {}", answer(CONTROL_CHARS)))
         } else {
             let word = if accepted { "Accepted" } else { "Sent" };
             ("ua ua-done", format!("{word}: {}", answer(CONTROL_CHARS)))
@@ -891,6 +895,8 @@ impl<'a> QuestionView<'a> {
     fn row(&self, locked: bool) -> String {
         if self.changed {
             "changed, look again".to_owned()
+        } else if locked && self.from == AnswerFrom::Previous {
+            format!("{}, not confirmed", short(&self.said, ROW_CHARS))
         } else if self.given || (locked && self.from != AnswerFrom::Nothing) {
             short(&self.said, ROW_CHARS)
         } else {

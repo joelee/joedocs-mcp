@@ -14,7 +14,7 @@ use std::fmt::Write as _;
 use serde_json::Value;
 
 use super::answer_status::{
-    AnswerStatus, AnsweredFile, DocumentAnswers, FormQuestion, StandingSet, Waiting,
+    AnswerFrom, AnswerStatus, AnsweredFile, DocumentAnswers, FormQuestion, StandingSet, Waiting,
 };
 use super::comment_changes::{found, read_comment};
 use super::comments::{
@@ -396,10 +396,9 @@ fn text(id: &str, set: &AnswerSetRow) -> String {
                 let _ = writeln!(out, "  - **Answer:** {}", said(kind, given));
             }
             Some(given) => {
-                let from = if answer.previous.is_some() {
-                    "Answer from before the question changed"
-                } else {
-                    "Suggestion"
+                let from = match AnswerFrom::sent(answer) {
+                    AnswerFrom::Previous => "Answer from before the question changed",
+                    _ => "Suggestion",
                 };
                 let _ = writeln!(out, "  - **{from}, not confirmed:** {}", said(kind, given));
             }

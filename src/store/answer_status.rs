@@ -122,6 +122,22 @@ pub enum AnswerFrom {
 }
 
 impl AnswerFrom {
+    /// Where the answer of a sent set comes from. An answer to the question
+    /// as it was, which the person did not look at again, is not a
+    /// suggestion (JD-180 MAJ-01).
+    #[must_use]
+    pub fn sent(said: &SentAnswer) -> Self {
+        if said.confirmed {
+            Self::Own
+        } else if said.answer.is_none() {
+            Self::Nothing
+        } else if said.previous.is_some() {
+            Self::Previous
+        } else {
+            Self::Suggested
+        }
+    }
+
     /// Its name, as the page gives it to its script.
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -173,12 +189,7 @@ impl FormQuestion {
     /// `question` as a set that stands says it was answered: `said`.
     pub(super) fn as_sent(question: QuestionRow, said: Option<&SentAnswer>) -> Self {
         let answer = said.and_then(|said| said.answer.clone());
-        let from = match said {
-            Some(said) if said.confirmed => AnswerFrom::Own,
-            Some(said) if answer.is_some() && said.previous.is_some() => AnswerFrom::Previous,
-            Some(_) if answer.is_some() => AnswerFrom::Suggested,
-            _ => AnswerFrom::Nothing,
-        };
+        let from = said.map_or(AnswerFrom::Nothing, AnswerFrom::sent);
         let answer = answer.unwrap_or_default();
         let shown = ShownAnswer {
             other: is_other(&question.kind, &answer),

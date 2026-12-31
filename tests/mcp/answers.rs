@@ -132,9 +132,9 @@ async fn list_comments_gives_a_set_its_answers_in_every_status() {
     ];
     send(&server, "wendy", None, &given, false).unwrap();
     let colour = json!({"id": "D-01", "question": "Which colour?", "answer": "Teal",
-                        "comment": "Like the logo.", "confirmed": true, "changed": false});
+                        "comment": "Like the logo.", "from": "person", "confirmed": true, "changed": false});
     let place = json!({"id": "D-02", "question": "Where does it go?", "answer": "On the icon",
-                       "confirmed": true, "changed": false});
+                       "from": "person", "confirmed": true, "changed": false});
     let mut set = json!({"status": "submitted", "revision": 2, "role": "writer",
                          "questions": [colour, place]});
     assert_eq!(answers(&client, 1).await.unwrap(), set);
@@ -211,6 +211,58 @@ async fn list_comments_tells_a_suggestion_from_an_answer() {
     send(&server, "wendy", None, &given, false).unwrap();
     let set = answers(&client, 2).await.unwrap();
     assert_eq!(told(&set), [(json!("Blue"), json!(true)), place]);
+    client.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+/// Each kind of answer is named for what it is: an agent must not take a
+/// person's answer to an earlier question for its own suggestion (JD-180
+/// MAJ-01).
+#[tokio::test]
+async fn list_comments_says_where_each_answer_comes_from() {
+    let (server, client) = asking().await.unwrap();
+    let more = "How many? <!-- ua:D-03 type:number default:30 -->\n\nWhen? <!-- ua:D-04 -->\n\n\
+                Who? <!-- ua:D-05 required -->";
+    edit(&client, PLACE, &format!("{PLACE}\n\n{more}"))
+        .await
+        .unwrap();
+    let given = [
+        ("D-01", "Red", ""),
+        ("D-02", "There", ""),
+        ("D-05", "Sam", ""),
+    ];
+    send(&server, "joe", None, &given, false).unwrap();
+    // Red is no choice any more, and Blue is still suggested.
+    edit(&client, "Red,Green,Blue", "Green,Blue").await.unwrap();
+    edit(&client, "Who?", "Who does it?").await.unwrap();
+    send(&server, "joe", None, &[], true).unwrap();
+
+    let set = answers(&client, 2).await.unwrap();
+    assert_eq!(set["status"], "feedback", "{set}");
+    let told: Vec<Value> = set["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|q| {
+            json!([
+                q["id"],
+                q["answer"],
+                q["from"],
+                q["confirmed"],
+                q["changed"]
+            ])
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            json!(["D-01", "Red", "earlier", false, false]),
+            json!(["D-02", "There", "person", true, false]),
+            json!(["D-03", "30", "suggestion", false, false]),
+            json!(["D-04", null, null, false, false]),
+            json!(["D-05", "Sam", "earlier", false, false]),
+        ]
+    );
     client.cancel().await.unwrap();
     server.stop().await.unwrap();
 }
