@@ -84,7 +84,7 @@ async fn a_card_says_how_many_questions_wait() -> TestResult<()> {
     says("5 questions for you").await?;
 
     // Feedback: only the Needed questions it leaves open.
-    alice.save(&[("D-2", Some(""), "", 0)]).await?;
+    alice.save(&[("D-2", Some(""), "Ask Sam.", 0)]).await?;
     assert_eq!(alice.send(FEEDBACK).await?.status, 200);
     says("1 question still open").await?;
     // An agent asks back, and that waits too.

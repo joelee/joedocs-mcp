@@ -730,6 +730,19 @@ const QUESTION_RULES: &[(&str, &str)] = &[
         "what to do with that one",
         "The question is open: never act on this answer",
     ),
+    // One that the person emptied (AMD02-REQ-03).
+    (
+        "a question without an answer",
+        "- no `answer`, so no `from`",
+    ),
+    (
+        "one that they emptied",
+        "With `true` they emptied it on purpose",
+    ),
+    (
+        "not to go on with the suggestion then",
+        "Do not go on with your suggestion",
+    ),
     // A second set after accepted feedback (AMD01-REQ-02).
     (
         "that feedback can be finished",

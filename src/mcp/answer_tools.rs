@@ -171,8 +171,10 @@ pub struct AnsweredQuestionOut {
     /// The person's comment on it, which may change what the answer means.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
-    /// Whether the person gave this answer to this question. False: `from`
-    /// says what it is, or they left the question open.
+    /// Whether the person gave this answer to this question. True without an
+    /// `answer`: they emptied it on purpose, so do not go on with your
+    /// suggestion. False: `from` says what the answer is, or, without one,
+    /// they did not touch the question.
     pub confirmed: bool,
     /// The comment of the person's earlier answers, such as `JD-42-3`, in
     /// which you or another agent accepted this one already: it is not new.

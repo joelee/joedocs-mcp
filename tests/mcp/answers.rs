@@ -216,6 +216,28 @@ async fn list_comments_tells_a_suggestion_from_an_answer() {
     server.stop().await.unwrap();
 }
 
+/// A question that the person emptied is told from one they did not touch
+/// (JD-179 AMD02-D-05).
+#[tokio::test]
+async fn list_comments_tells_an_emptied_answer_from_none() {
+    let (server, client) = asking().await.unwrap();
+    send(&server, "wendy", None, &[("D-01", "", "")], true).unwrap();
+    let set = answers(&client, 1).await.unwrap();
+    let questions = set["questions"].as_array().unwrap();
+    for (question, id, emptied) in [
+        (&questions[0], "D-01", true),
+        (&questions[1], "D-02", false),
+    ] {
+        assert_eq!(question["id"], id);
+        assert_eq!(question["confirmed"], emptied, "{question}");
+        for key in ["answer", "from", "comment"] {
+            assert!(question.get(key).is_none(), "{question}");
+        }
+    }
+    client.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
 /// Each kind of answer is named for what it is: an agent must not take a
 /// person's answer to an earlier question for its own suggestion (JD-180
 /// MAJ-01).

@@ -1441,6 +1441,56 @@ fn feedback_says_something_and_answers_leave_nothing_open() {
     assert!(invalid(&error, "file"), "{error:?}");
 }
 
+/// JD-179 AMD02-AC-05: a blank says something only when it takes away what
+/// the agent would read there: its suggestion, or an answer it accepted.
+#[test]
+fn a_blank_is_feedback_only_when_it_takes_something_away() {
+    let says_nothing = |fx: &mut Fixture| {
+        let error = refused(fx, |fx| try_send(fx, "wendy", true));
+        assert!(invalid(&error, "answers"), "{error:?}");
+    };
+    // D-04 has no suggestion: typed, taken out again, and still blank when
+    // the page is opened anew.
+    let mut fx = asking();
+    answer(&mut fx, "wendy", &[("D-04", "yes")]);
+    answer(&mut fx, "wendy", &[("D-04", "")]);
+    let kept = shown(&form(&fx, "wendy"), "D-04");
+    assert_eq!((kept.answer.as_str(), kept.from), ("", AnswerFrom::Own));
+    says_nothing(&mut fx);
+    // With a comment it says something.
+    let at = page(&fx, None);
+    save_on(&mut fx, "wendy", at, &[change("D-04", None, "Later.")]).unwrap();
+    try_send(&mut fx, "wendy", true).unwrap();
+
+    // D-01 suggests Blue.
+    let mut fx = asking();
+    let emptied = answer(&mut fx, "wendy", &[("D-01", "")]);
+    assert_eq!(shown(&emptied, "D-01").from, AnswerFrom::Own);
+    try_send(&mut fx, "wendy", true).unwrap();
+    let said = |fx: &Fixture, set: usize, id: &str| {
+        let sets = fx.store.answer_sets("JD-1").unwrap();
+        let answers = sets[set].set.row.answers.clone();
+        let said = answers.into_iter().find(|said| said.id == id).unwrap();
+        (said.answer, said.confirmed)
+    };
+    assert_eq!(said(&fx, 0, "D-01"), (None, true), "emptied");
+    assert_eq!(said(&fx, 0, "D-02"), (None, false), "not touched");
+    assert_eq!(said(&fx, 0, "D-03"), (Some("30".into()), false));
+
+    // After accepted feedback: again nothing by itself, and nothing new when
+    // the agent accepted the blank before.
+    accept(&mut fx, "JD-1-1").unwrap();
+    answer(&mut fx, "wendy", &[("D-04", "yes")]);
+    answer(&mut fx, "wendy", &[("D-04", "")]);
+    says_nothing(&mut fx);
+    answer(&mut fx, "wendy", &[("D-01", "")]);
+    says_nothing(&mut fx);
+    // D-03 had its suggestion, which the agent went on with.
+    answer(&mut fx, "wendy", &[("D-03", "")]);
+    try_send(&mut fx, "wendy", true).unwrap();
+    assert_eq!(said(&fx, 1, "D-03"), (None, true));
+}
+
 /// JD-1 with `wendy`'s feedback JD-1-1, which an agent accepted: D-01 is
 /// answered, and D-02, which is needed, is open. She answered D-04 after she
 /// sent it and before it was accepted.

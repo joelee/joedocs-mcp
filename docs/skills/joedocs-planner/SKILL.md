@@ -224,7 +224,8 @@ one that can be answered there:
   comment that carries them. A comment without `answers` is an ordinary
   comment, even when its text looks like an answer. Read each answer with its
   `comment`, which can change what it means. A question without an `answer` is
-  still open.
+  still open, and its `confirmed` says whether the person emptied it on
+  purpose.
 - **See where each answer comes from** before you use it. `from` says it:
   - `person`: the person gave it to this question. With `accepted_in`, an
     agent accepted it before, in the comment named there, so it is not new.
@@ -233,6 +234,12 @@ one that can be answered there:
   - `earlier`: the person gave it before the question changed, and has not
     confirmed it since. The question is open: never act on this answer. You
     may name it when you ask again.
+  - no `answer`, so no `from` either: look at `confirmed`. With `false` the
+    person did not touch the question. With `true` they emptied it on purpose:
+    your suggestion, or what they said before, no longer stands, and nothing
+    is decided. Do not go on with your suggestion. Say that it was taken away.
+    When you need the decision, ask in the conversation: the page may take no
+    more answers.
 - **Accepted feedback can be finished later.** Feedback may leave a `required`
   question open. Accepting it settles what it answers, and the person can
   still answer the rest on the page. Until they do, do nothing that an open
@@ -278,8 +285,10 @@ the user makes them on its page:
   For each decision, add a row to the table of section 7 (what was decided, by
   whom, and the comment's ID) and bring what depends on it up to date. Take
   the question out, and count `blocking_decisions` and the other keys again.
-  An optional question that was left open keeps your suggestion: write that
-  down as yours.
+  A suggestion that the person left as it was stays yours: write it down as
+  yours. One that they emptied is undecided: never write it down as decided.
+  When the plan needs that decision, keep it in `blocking_decisions` and ask
+  the user in the conversation.
 - When no question is left, ask for the approval with `approval_requested`.
 
 An approved plan or amendment asks nothing: its text is fixed.

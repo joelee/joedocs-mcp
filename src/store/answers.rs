@@ -1241,16 +1241,20 @@ fn refuse_accepted(form: &AnswerForm, changes: &[AnswerChange]) -> Result<(), Er
 }
 
 /// Whether feedback with the answers `row` tells the agent nothing: nothing
-/// at all, or nothing that is not in `accepted`, which it has accepted.
+/// at all, or nothing that is not in `accepted`, which it has accepted. A
+/// blank says something when it takes away what the agent would read there
+/// without it: its suggestion, or an answer in `accepted` (JD-179
+/// AMD02-D-06).
 fn says_nothing(row: &AnswerSetRow, accepted: Option<&AnswerSet>) -> bool {
     row.answers.iter().all(|said| {
         let before = accepted.and_then(|set| set.row.answers.iter().find(|a| a.id == said.id));
-        said.accepted_in.is_some()
-            || (!said.confirmed && said.comment.is_none())
-            || before.is_some_and(|before| {
-                (&before.answer, before.confirmed, &before.comment)
-                    == (&said.answer, said.confirmed, &said.comment)
-            })
+        let the_same = before.is_some_and(|before| {
+            (&before.answer, before.confirmed, &before.comment)
+                == (&said.answer, said.confirmed, &said.comment)
+        });
+        let takes_away = said.suggestion.is_some() || before.is_some_and(|a| a.answer.is_some());
+        let answers = said.confirmed && (said.answer.is_some() || takes_away);
+        said.accepted_in.is_some() || the_same || !(answers || said.comment.is_some())
     })
 }
 

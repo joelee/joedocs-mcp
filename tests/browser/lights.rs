@@ -93,7 +93,7 @@ async fn the_light_follows_the_answers(page: &Page) -> TestResult<()> {
     ensure(revoked == json!(200), || format!("the revoke: {revoked}"))?;
     wait_card(s, &id, two).await?;
 
-    let none = json!([{ "question": "D-2", "answer": "", "comment": "", "at": NOW }]);
+    let none = json!([{ "question": "D-2", "answer": "", "comment": "Ask Sam.", "at": NOW }]);
     elsewhere(s, &id, "", json!({ "answers": none.to_string() })).await?;
     let sent = elsewhere(s, &id, "/feedback", json!({})).await?;
     ensure(sent == json!(200), || format!("the feedback: {sent}"))?;
