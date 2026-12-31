@@ -26,6 +26,8 @@ mod answers;
 mod approvals;
 #[path = "common/codes.rs"]
 mod codes;
+#[path = "web/lights.rs"]
+mod lights;
 #[path = "web/on_this_page.rs"]
 mod on_this_page;
 #[path = "web/questions.rs"]

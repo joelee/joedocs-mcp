@@ -159,7 +159,7 @@
 │   │   ├── session.rs      Session cookie, CSRF token, same-origin and HTTPS rules
 │   │   ├── assets.rs       Static files, and the generated themes.css and web app manifest, under content-hashed paths
 │   │   ├── assets/         app.css, app.js, board.js (the Board), filters.js (the filter parts: pills, picker, chips), document.js (a live document page), answers.js (answering a document's questions on its page, JD-179), editor.js (the Markdown editor, JD-141), the icons (favicon.svg, favicon.ico, apple-touch-icon.png and android/, the web app manifest's, from the maintainer's icon set; icons/, the side menu's SVGs), and vendor/ (htmx, Pele and highlight.js, each with its licence, and vendored.toml, their packages, versions and SHA-256, checked by a test against the files and package-lock.json)
-│   │   ├── reasons.rs      Why a document needs a person now, as cards say it: its attention flag and its requests for approval (JD-173)
+│   │   ├── reasons.rs      Why a document needs a person now, as cards say it: its requests for approval, its questions that wait and its attention flag (JD-173, JD-179)
 │   │   ├── icons.rs        The side menu's icons as one inline SVG sprite per page
 │   │   ├── markdown.rs     Markdown (wiki links, callouts, embeds) to safe HTML, and the links it resolved (tests in markdown_tests.rs)
 │   │   ├── markdown_help.rs  The editor's Markdown help: each example and key (each example checked against the renderer)
@@ -248,6 +248,7 @@
     ├── browser/answers.rs  Answering a document's questions, and what a live update waits for, in the browsers (a module of browser.rs)
     ├── browser/approvals.rs The approval pages in the browsers (a module of browser.rs)
     ├── browser/back.rs     Back, Forward and a reload on the pages with filters, in the browsers (a module of browser.rs)
+    ├── browser/lights.rs   The Board in the browsers: cards that light up and go out, a refresh, folds, a card's menu and preview (a module of browser.rs)
     ├── browser/on_this_page.rs The indent of "On this page" in the browsers (a module of browser.rs)
     ├── browser/questions.rs The questions of a document in the browsers (a module of browser.rs)
     ├── browser/restore.rs  Restoring a renamed file in the browsers (a module of browser.rs)
@@ -286,6 +287,7 @@
     ├── web/answering.rs    What a document's page has for answering its questions, by role and by state (a module of web.rs)
     ├── web/answers.rs      Answering through the routes: saving, sending and revoking, by role, and what is refused and audited (a module of web.rs)
     ├── web/approvals.rs    Requests, approving, feedback, withdrawing and the Approvals tab (a module of web.rs)
+    ├── web/lights.rs       What a card says while questions wait, beside its other reasons, and on the Overview and the link map (a module of web.rs)
     ├── web/on_this_page.rs "On this page": the levels listed, their steps, and skills (a module of web.rs)
     └── web/questions.rs    A mistake in a question's marker, refused when a page saves and shown in the preview (a module of web.rs)
 ```

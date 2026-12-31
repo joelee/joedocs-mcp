@@ -334,27 +334,46 @@ return arguments[0].map((id) => {
 });
 ";
 
-/// JD-173 AMD01-REQ-10: a card that asks for an approval is orange, with or
-/// without a flag, and one with only a flag is not, in both modes. The
-/// request's words keep the text's colour. `moves` is the glow's animation.
+/// JD-173 AMD01-REQ-10 and JD-179 REQ-09: a card that asks for an approval
+/// is orange and one with questions blue-green, whatever else it says; one
+/// with only a flag is neither, in both modes. The words of a request and
+/// of questions keep the text's colour. `moves` is the glow's animation.
 async fn the_lights_can_be_told_apart(page: &Page, moves: &str) -> TestResult<()> {
-    let mut ids = Vec::new();
-    for (title, keys) in [
-        ("Flag", json!({ "attention": "Decide" })),
-        ("Asks", json!({ "approval_requested": "Approve it" })),
+    let (flag, asks, waits) = ("\u{2691}", "\u{25c6}", "?");
+    let question = "Go on? <!-- ua:Q-1 yesno -->\n";
+    let request = json!({ "approval_requested": "Approve it" });
+    let every = json!({ "attention": "Decide", "approval_requested": "Approve it" });
+    let mut cards = Vec::new();
+    for (title, text, keys, marks) in [
         (
-            "Both",
-            json!({ "attention": "Decide", "approval_requested": "Approve it" }),
+            "Flag",
+            "Text.\n",
+            json!({ "attention": "Decide" }),
+            vec![flag],
         ),
+        ("Asks", "Text.\n", request.clone(), vec![asks]),
+        ("Both", "Text.\n", every.clone(), vec![asks, flag]),
+        ("Questions", question, json!({}), vec![waits]),
+        (
+            "Questions and a flag",
+            question,
+            json!({ "attention": "Decide" }),
+            vec![waits, flag],
+        ),
+        ("Every", question, every, vec![asks, waits, flag]),
     ] {
-        let id = page.server.new_document(title, "Text.\n").await?;
-        let set = json!({ "document_id": id, "set": keys });
-        page.server.mcp("change_document_front_matter", set).await?;
-        ids.push(id);
+        let id = page
+            .server
+            .new_document_with(json!({ "title": title, "content": text, "front_matter": keys }))
+            .await?;
+        cards.push((id, marks));
     }
-    let (flag, asks) = ("\u{2691}", "\u{25c6}");
+    let ids: Vec<&String> = cards.iter().map(|(id, _)| id).collect();
     let s = &page.session;
-    for (theme, orange) in [("light", "rgb(230, 81, 0)"), ("dark", "rgb(255, 122, 0)")] {
+    for (theme, orange, teal) in [
+        ("light", "rgb(230, 81, 0)", "rgb(0, 124, 145)"),
+        ("dark", "rgb(255, 122, 0)", "rgb(47, 212, 240)"),
+    ] {
         let remember = "localStorage.setItem('joedocs-theme', arguments[0]);";
         s.run(remember, &[json!(theme)]).await?;
         page.goto("/admin/board").await?;
@@ -367,24 +386,28 @@ async fn the_lights_can_be_told_apart(page: &Page, moves: &str) -> TestResult<()
         )
         .await?;
         let seen = s.run(LIGHTS, &[json!(ids)]).await?;
-        for (card, marks) in [(0, vec![flag]), (1, vec![asks]), (2, vec![flag, asks])] {
-            let shown = &seen[card];
-            let is_orange = marks.contains(&asks);
+        // The colour of a flag is the theme's own: neither of the others.
+        let in_colour = |colour: &Value, mark: &str| {
+            [(asks, orange), (waits, teal)]
+                .into_iter()
+                .all(|(of, wanted)| (colour == wanted) == (mark == of))
+        };
+        for (shown, (id, marks)) in seen.as_array().ok_or("no cards")?.iter().zip(&cards) {
             let lines = shown["lines"].as_array().ok_or("no lines")?;
-            let told = lines.iter().zip(&marks).all(|(line, mark)| {
-                let ours = *mark == asks;
+            let told = lines.iter().zip(marks).all(|(line, mark)| {
                 line["mark"] == *mark
-                    && (line["colour"] == orange) == ours
-                    && line["plain"] == json!(ours)
+                    && in_colour(&line["colour"], mark)
+                    && line["plain"] == json!(*mark != flag)
             });
             let glow = shown["glow"].as_str().unwrap_or_default();
             ensure(
-                (shown["edge"] == orange) == is_orange
-                    && glow.contains(orange) == is_orange
+                in_colour(&shown["edge"], marks[0])
+                    && glow.contains(orange) == (marks[0] == asks)
+                    && glow.contains(teal) == (marks[0] == waits)
                     && shown["moves"] == moves
                     && lines.len() == marks.len()
                     && told,
-                || format!("{theme}, card {card}: {shown}"),
+                || format!("{theme}, card {id}: {shown}"),
             )?;
         }
     }

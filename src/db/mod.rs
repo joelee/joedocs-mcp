@@ -31,10 +31,10 @@ pub use admin::{
 };
 pub use answers::{
     AnswerSet, AnswerSetRow, Asked, Given, QuestionRow, SentAnswer, Signed, UnsentRow,
-    answer_sets_of, clear_unsent_of_document, clear_unsent_of_user, index_questions,
-    insert_answer_set, is_answer_set, last_answers_seq, questions_of, replace_unsent_answers,
-    save_answer_set, set_answers, set_last_answers_seq, unindex_file_questions,
-    unindex_main_questions, unsent_answers,
+    answer_sets_of, clear_unsent_of_document, clear_unsent_of_user, documents_with_questions,
+    index_questions, insert_answer_set, is_answer_set, last_answers_seq, questions_of,
+    replace_unsent_answers, save_answer_set, set_answers, set_last_answers_seq,
+    unindex_file_questions, unindex_main_questions, unsent_answers,
 };
 pub use approvals::{
     ApprovalAction, ApprovalKind, ApprovalRow, document_approvals, insert_approval,

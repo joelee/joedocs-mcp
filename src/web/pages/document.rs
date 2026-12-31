@@ -589,7 +589,8 @@ pub(crate) fn view(
     } else {
         render_page(store, state, session, &fetched, file, &resolver)?
     };
-    let link_map = page_link_map(store, session, &fetched, file, &resolver, &rendered, source)?;
+    let body = (!source).then_some(&rendered);
+    let link_map = page_link_map(store, state, session, &fetched, file, &resolver, body)?;
     let fields = front_matter::parse(&fetched.markdown)
         .map(|parsed| parsed.fields)
         .unwrap_or_default();
@@ -707,23 +708,23 @@ pub(crate) fn render_project_file(
 /// for them alone (D-14).
 fn page_link_map(
     store: &Store,
+    state: &WebState,
     session: &Session,
     fetched: &Fetched,
     file: Option<&str>,
     resolver: &StoreResolver<'_>,
-    rendered: &markdown::Rendered,
-    source: bool,
+    rendered: Option<&markdown::Rendered>,
 ) -> Result<Option<LinkMap>, WebError> {
     let document = &fetched.document;
     if fetched.revision.revision != document.revision {
         return Ok(None);
     }
-    let text = if source {
-        markdown::render_with(&fetched.markdown, resolver, &Diagrams::Source).links
-    } else {
-        rendered.links.clone()
+    let text = match rendered {
+        Some(rendered) => rendered.links.clone(),
+        None => markdown::render_with(&fetched.markdown, resolver, &Diagrams::Source).links,
     };
-    link_map::build(store, &session.view, document, file, &text)
+    let closed = &state.options.board.closed_statuses;
+    link_map::build(store, &session.view, document, file, &text, closed)
         .map(Some)
         .map_err(|e| WebError::from_store(&e))
 }

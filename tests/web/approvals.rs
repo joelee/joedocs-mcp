@@ -971,18 +971,19 @@ fn lit_fixture(store: &mut Store) -> TestResult<()> {
 }
 
 const BOTH: [&str; 2] = [
-    "Decide &#60;it&#62;",
     "Approval requested: Approve &#60;this&#62; plan: &#34;A&#34; &#38; B (and 2 more)",
+    "Decide &#60;it&#62;",
 ];
 
 /// The marks of a flag's line and of a request's (JD-173 AMD01-D-09).
 const FLAG: &str = "<span aria-hidden=\"true\">&#9873;</span>";
 const ASKS: &str = "<span class=\"request-mark\" aria-hidden=\"true\">&#9670;</span>";
 
-/// The two lines of a document with a flag and a request, the flag's first.
+/// The two lines of a document with a flag and a request, the request's first
+/// (JD-179 REQ-09).
 fn both_lines() -> String {
     format!(
-        "<p class=\"bcard-reason\">{FLAG} {}</p><p class=\"bcard-reason bcard-asks\">{ASKS} {}</p>",
+        "<p class=\"bcard-reason bcard-asks\">{ASKS} {}</p><p class=\"bcard-reason\">{FLAG} {}</p>",
         BOTH[0], BOTH[1]
     )
 }
@@ -1045,7 +1046,7 @@ async fn a_request_lights_the_card() -> TestResult<()> {
         panel,
         &[
             &format!("<td>{ASKS} {more}</td>"),
-            &format!("<td>{FLAG} {}<br>{ASKS} {}</td>", BOTH[0], BOTH[1]),
+            &format!("<td>{ASKS} {}<br>{FLAG} {}</td>", BOTH[0], BOTH[1]),
         ],
     );
     let project = server.get("/admin/projects/joedocs", Some(&alice)).await?;

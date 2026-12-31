@@ -2,7 +2,7 @@
   <p class="board-preview-title"><strong>{{ title }}</strong></p>
   <p class="bcard-meta"><span class="bcard-id">{{ id }}</span> <span>{{ project }}</span> <span>{{ doc_type }}</span> <span class="badge badge-status-{{ status }}">{{ status }}</span> <span>r{{ revision }}</span></p>
   <p class="bcard-meta">{% if let Some(recorded) = updated_by.recorded %}<span title="Recorded as {{ recorded }}">{{ updated_by.name }}</span>{% else %}<span>{{ updated_by.name }}</span>{% endif %} <time datetime="{{ updated }}" data-ago title="{{ updated }}">{{ updated }}</time></p>
-  {% if let Some(reasons) = attention %}{% for reason in reasons.lines() %}<p class="bcard-reason{% if reason.asks %} bcard-asks{% endif %}">{% include "reason.html" %}</p>{% endfor %}{% endif %}
+  {% if let Some(reasons) = attention %}{% for reason in reasons.lines() %}<p class="bcard-reason{% if !reason.is_flag() %} bcard-asks{% endif %}">{% include "reason.html" %}</p>{% endfor %}{% endif %}
   <div class="board-preview-text">{% for paragraph in paragraphs %}<p>{{ paragraph }}</p>{% endfor %}</div>
   {% if cut %}<p class="hint" aria-label="Cut short">…</p>{% endif %}
   <p class="board-preview-foot"><a href="/admin/documents/{{ id }}">Open the document</a> <span class="hint">Esc closes</span></p>

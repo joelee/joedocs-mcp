@@ -38,6 +38,8 @@ pub const ENTER: &str = "\u{e007}";
 pub const SPACE: &str = " ";
 /// The down arrow key, for [`Session::press`].
 pub const ARROW_DOWN: &str = "\u{e015}";
+/// The up arrow key, for [`Session::press`].
+pub const ARROW_UP: &str = "\u{e013}";
 /// The Escape key, for [`Session::press`].
 pub const ESCAPE: &str = "\u{e00c}";
 /// The Shift key, for [`Session::press_with`].

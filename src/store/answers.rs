@@ -921,6 +921,32 @@ impl Store {
         DocumentAnswers::of(self, row)?.waiting()
     }
 
+    /// [`Store::questions_waiting`] of every live document in `projects`
+    /// that waits for something and whose status is not in `closed`, by ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors.
+    pub fn documents_waiting(
+        &self,
+        projects: &[String],
+        closed: &[String],
+    ) -> Result<Vec<(String, Waiting)>, Error> {
+        let mut waiting = Vec::new();
+        for (id, project, status) in db::documents_with_questions(&self.conn)? {
+            if projects.contains(&project) && !closed.contains(&status) {
+                match self.questions_waiting(&id) {
+                    Ok(waits) if waits == Waiting::default() => {}
+                    Ok(waits) => waiting.push((id, waits)),
+                    // It left meanwhile, by another process.
+                    Err(Error::NotFound(_) | Error::Archived(_)) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Ok(waiting)
+    }
+
     /// How many times answers to document `id` were sent or revoked.
     ///
     /// # Errors

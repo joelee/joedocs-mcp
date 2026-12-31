@@ -21,6 +21,7 @@ use crate::store::{
     EarlierAnswer, FormQuestion, StandingSet, Store, Waiting, question_address,
 };
 use crate::web::key_names::KeyNames;
+use crate::web::reasons::counted;
 
 /// How many characters of an answer a control shows, of one to look at
 /// again, and a row of the right panel; and of a question, a control's name.
@@ -422,11 +423,6 @@ impl<'a> Standing<'a> {
             others: self.others(),
         })
     }
-}
-
-/// `count` with its word: `1 question`, `2 questions`.
-fn counted(count: usize, one: &str, more: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { more })
 }
 
 fn written(template: &impl Template) -> Result<String, WebError> {

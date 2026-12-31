@@ -304,6 +304,26 @@ pub fn questions_of(conn: &Connection, document_id: &str) -> rusqlite::Result<Ve
     rows.collect()
 }
 
+/// The live documents a file of which asks a question: each one's ID,
+/// project and status.
+///
+/// # Errors
+///
+/// Returns SQLite errors.
+pub fn documents_with_questions(
+    conn: &Connection,
+) -> rusqlite::Result<Vec<(String, String, String)>> {
+    let mut statement = conn.prepare(
+        "SELECT d.id, p.name, d.status
+         FROM documents d JOIN projects p ON p.id = d.project_id
+         WHERE d.archived_at IS NULL AND d.id IN (SELECT document_id FROM questions)
+         ORDER BY d.id",
+    )?;
+    statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect()
+}
+
 /// Adds the set `row`, whose comment is stored already.
 ///
 /// # Errors

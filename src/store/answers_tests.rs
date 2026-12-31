@@ -1065,6 +1065,38 @@ fn a_question_waits_until_a_set_that_counts_answers_it() {
     assert_eq!(waiting(&fx), ["D-01", "item/S-1"]);
 }
 
+/// The Board's list: the live documents of its projects that wait, and are
+/// not closed, from the index alone.
+#[test]
+fn the_documents_that_wait_are_counted_without_reading_them() {
+    fn waits(fx: &Fixture, projects: &[&str], closed: &[&str]) -> Vec<(String, usize)> {
+        let owned = |all: &[&str]| all.iter().map(|&s| s.to_owned()).collect::<Vec<_>>();
+        let found = fx.store.documents_waiting(&owned(projects), &owned(closed));
+        let found = found.unwrap().into_iter();
+        found.map(|(id, w)| (id, w.questions.len())).collect()
+    }
+    let mut fx = asking();
+    create(&mut fx, "Quiet", "Which? No marker, no question.\n");
+    create(&mut fx, "Over", COLOUR);
+    fx.store.archive(&actor(), "JD-3", "Over.").unwrap();
+    let one = |n: usize| vec![("JD-1".to_owned(), n)];
+    // Its files are not read.
+    let folder = fx.paths.home.join("joedocs/plans");
+    let aside = fx.paths.home.join("aside");
+    std::fs::rename(&folder, &aside).unwrap();
+    assert_eq!(waits(&fx, &["joedocs"], &["done"]), one(5));
+    assert_eq!(waits(&fx, &["joedocs"], &["done", "draft"]), []);
+    assert_eq!(waits(&fx, &["other"], &[]), []);
+    assert_eq!(waits(&fx, &[], &[]), []);
+    std::fs::rename(&aside, &folder).unwrap();
+    // One that waits for nothing is left out; a returned set is not nothing.
+    let set = submit(&mut fx, "wendy");
+    submit_item(&mut fx, "item");
+    assert_eq!(waits(&fx, &["joedocs"], &[]), []);
+    give_back(&mut fx, &set).unwrap();
+    assert_eq!(waits(&fx, &["joedocs"], &[]), one(0));
+}
+
 #[test]
 fn a_set_is_not_edited_and_only_removed_when_it_says_nothing() {
     for status in ALL {

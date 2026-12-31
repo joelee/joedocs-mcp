@@ -20,6 +20,8 @@ mod back;
 mod codes;
 #[expect(dead_code, reason = "these tests use only the MCP client helpers")]
 mod common;
+#[path = "browser/lights.rs"]
+mod lights;
 #[path = "browser/on_this_page.rs"]
 mod on_this_page;
 #[path = "browser/questions.rs"]
