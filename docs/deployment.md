@@ -189,7 +189,7 @@ claude mcp add --transport http --scope user joedocs https://docs.example.ts.net
 claude mcp get joedocs        # Connected
 ```
 
-In a session, `/mcp` should list twenty-nine JoeDocs tools. Ask *"List my JoeDocs projects"* to check the key's grants.
+In a session, `/mcp` should list thirty JoeDocs tools. Ask *"List my JoeDocs projects"* to check the key's grants.
 
 Or install the **JoeDocs plugin for Claude Code**, which adds the server. Either way the [skills](skills/README.md) come from the server (0.7.4), with nothing to install. It reads the URL from `JOEDOCS_URL` (default `http://127.0.0.1:8750/mcp`) and the key from `JOEDOCS_API_KEY`, so set both in the environment Claude Code starts from (see below for keeping the key out of files), then run `/plugin marketplace add joelee/joedocs-mcp` and `/plugin install joedocs@joedocs` in a session. Use the plugin or `claude mcp add`, not both: together they give two JoeDocs servers (see [the skills' Install section](skills/README.md#install)).
 
@@ -324,7 +324,7 @@ A name that is no user's is locked the same way, so a refusal never says whether
 
 ## 6b. Admin web interface
 
-The admin API can also serve pages for a browser under `/admin/`, each person seeing and doing what their [roles](#6a-manage-from-another-machine) allow: browse, search and read documents, edit and create those of the editable types (`documents.editable_types`, 0.7.3), revert and comment on any, answer a request for an approval (0.7.9), follow history and diffs, manage projects and keys, read the audit log, restore archives, and check, reindex or back up the store (the [reference](reference/admin-web-interface.md) lists every page). It is off until you turn it on, and needs the admin API.
+The admin API can also serve pages for a browser under `/admin/`, each person seeing and doing what their [roles](#6a-manage-from-another-machine) allow: browse, search and read documents, edit and create those of the editable types (`documents.editable_types`, 0.7.3), revert and comment on any, answer a request for an approval (0.7.9) and an agent's questions (0.7.10), follow history and diffs, manage projects and keys, read the audit log, restore archives, and check, reindex or back up the store (the [reference](reference/admin-web-interface.md) lists every page). It is off until you turn it on, and needs the admin API.
 
 1. On the server, turn both on and restart the service:
 

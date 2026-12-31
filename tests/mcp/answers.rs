@@ -98,6 +98,31 @@ async fn edit(client: &Client, old: &str, new: &str) -> TestResult<()> {
     Ok(())
 }
 
+/// A search over comments finds sent answers by the question, by the answer
+/// and by what the person wrote with it.
+#[tokio::test]
+async fn a_search_finds_sent_answers() {
+    let (server, client) = asking().await.unwrap();
+    let given = [
+        ("D-01", "Teal", "Like the logo."),
+        ("D-02", "On the icon", ""),
+    ];
+    let sent = send(&server, "wendy", None, &given, false).unwrap();
+    for query in ["\"which colour\"", "teal", "\"like the logo\""] {
+        let args = json!({"project": "joedocs", "query": query, "include_comments": true});
+        let found = ok(&client, "search_documents", args).await.unwrap();
+        let comments: Vec<&Value> = found["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item.get("comment"))
+            .collect();
+        assert_eq!(comments, [&json!(sent)], "{query}: {found}");
+    }
+    client.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
 #[tokio::test]
 async fn list_comments_gives_a_set_its_answers_in_every_status() {
     let (server, client) = asking().await.unwrap();

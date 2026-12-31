@@ -8,4 +8,4 @@ The command line, the MCP tools, the search syntax, the front matter and the err
 - [Roles](roles.md): the global and project roles, and what each may do.
 - [Admin web interface](admin-web-interface.md): every page, the Board, the Skills page, installing it as an app, and the themes.
 - [Search](search.md): the query syntax, the filters and searching comments.
-- [Documents](documents.md): project files, multi-file documents, comments, approvals, quick links, front matter, the database, backups and history.
+- [Documents](documents.md): project files, multi-file documents, comments, approvals, questions and answers, quick links, front matter, the database, backups and history.
