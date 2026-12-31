@@ -84,7 +84,7 @@ Each entry of `questions` has:
 
 **Accept before you act.** `respond_to_answers` accepts answers, or returns them with a question. Until they are accepted the person can revoke them, and after that nobody can. Answers that are `revoked` or `outdated`, or that another key accepted, are not yours to act on.
 
-**Accepted feedback can be finished later.** When it leaves a needed question open, the person can still answer it. Their next answers come as a new comment, which holds the ones you accepted too. Accept that one as well: it then takes the place of the first.
+**Accepted feedback can be finished later.** When it leaves a needed question open, the person can still answer it. Their next answers come as a new comment, which also holds the ones you accepted, for each question that the file still asks. Accept that one as well: it then takes the place of the first.
 
 **An answer is never an approval**, also when the question asks for one. It decides what its question asks, and no more. Ask for an approval with `approval_requested`. Whose answer settles a matter is for your instructions to say: `role` tells you who gave it.
 
