@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use joedocs::document::front_matter::Fields;
-use joedocs::store::{AnswersResponse, NewComment};
+use joedocs::store::{AnswersResponse, NewComment, NewFile};
 
 use super::answers::{
     ASKED, Browser, FEEDBACK, FORM, REVOKE, SECRET, SUBMIT, agent, asking, json_of, rewrite,
@@ -774,6 +774,48 @@ async fn the_form_reply_is_what_the_page_shows() -> TestResult<()> {
         // Only the one in the text has the question's address.
         let shown = button(&html, id).replace(&format!(" id=\"q-{id}\""), "");
         assert_eq!(shown, button(parts, id), "{id}");
+    }
+    server.stop().await
+}
+
+/// JD-179 AMD02-REQ-01: with a revision, the form is that of the file the
+/// page shows, wherever that is now and whatever took its path.
+#[tokio::test]
+async fn a_form_follows_the_file_of_a_revision() -> TestResult<()> {
+    let (server, alice, _) = start_with_two_users_on(asking).await?;
+    let alice = Browser::of(&server, "alice", &alice).await?;
+    let file_id = async |path: &str| -> TestResult<(String, String)> {
+        let form = json_of(&server.get(path, Some(&alice.cookie)).await?)?;
+        let parts = element(form["parts"].as_str().ok_or("no parts")?, "data-ua-parts");
+        let id = opening(parts)
+            .split("data-file-id=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .ok_or("no identity")?;
+        Ok((form["file"].to_string(), id.to_owned()))
+    };
+    let (_, old) = file_id(&format!("{FORM}?file=item")).await?;
+    beside(&server)?.rename_file(&agent(), "JD-1", "item", "first", None)?;
+    let again = NewFile {
+        document_id: "JD-1".into(),
+        file: "item".into(),
+        content: "Is this item done? <!-- ua:D-1 yesno -->\n".into(),
+        ..NewFile::default()
+    };
+    beside(&server)?.create_file(&agent(), &again)?;
+    let then = file_id(&format!("{FORM}?file=item&revision=2")).await?;
+    assert_eq!(then, ("\"first\"".to_owned(), old.clone()));
+    let (file, new) = file_id(&format!("{FORM}?file=item")).await?;
+    assert_eq!(file, "\"item\"");
+    assert_ne!(new, old);
+    for bad in ["x", "", "0", "9"] {
+        let reply = server
+            .get(
+                &format!("{FORM}?file=item&revision={bad}"),
+                Some(&alice.cookie),
+            )
+            .await?;
+        assert_eq!(reply.status, 400, "revision {bad:?}");
     }
     server.stop().await
 }

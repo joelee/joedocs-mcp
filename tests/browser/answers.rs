@@ -571,6 +571,225 @@ async fn answer_without_a_connection(page: &Page) -> TestResult<()> {
     Ok(())
 }
 
+/// The question of a file, and of another one that takes its path.
+const SHIP: &str = "Ship it? <!-- ua:S-1 select:Yes,No required -->\n";
+
+/// A document whose file `item` asks [`SHIP`], open at that file.
+async fn asks_in_a_file(page: &Page) -> TestResult<String> {
+    let id = page.server.new_document("Files", "Nothing here.\n").await?;
+    let item =
+        json!({ "document_id": id, "expected_revision": 1, "file": "item", "content": SHIP });
+    page.server.mcp("new_document_file", item).await?;
+    open_file(page, &id, "item").await?;
+    page.session.run(COUNT_SWAPS, &[]).await?;
+    Ok(id)
+}
+
+async fn open_file(page: &Page, id: &str, file: &str) -> TestResult<()> {
+    page.goto(&format!("/admin/documents/{id}?file={file}"))
+        .await
+}
+
+/// `item` is `first` from now on.
+async fn rename_item(page: &Page, id: &str) -> TestResult<()> {
+    let renamed =
+        json!({ "document_id": id, "expected_revision": 2, "file": "item", "new_file": "first" });
+    page.server.mcp("rename_document", renamed).await?;
+    Ok(())
+}
+
+/// Another `item`, which asks the same.
+async fn another_item(page: &Page, id: &str) -> TestResult<()> {
+    let item =
+        json!({ "document_id": id, "expected_revision": 3, "file": "item", "content": SHIP });
+    page.server.mcp("new_document_file", item).await?;
+    Ok(())
+}
+
+/// Answers S-1 of the page with `answer`.
+async fn ship(s: &Session, answer: &str) -> TestResult<()> {
+    let click = "document.querySelector(`[data-ua-form=\"S-1\"] [value=${arguments[0]}]`).click();";
+    s.run(click, &[json!(answer)]).await?;
+    Ok(())
+}
+
+/// What the server has for S-1 in `first` and in `item`.
+async fn shipped(s: &Session, id: &str) -> TestResult<Value> {
+    let read = "const [id] = arguments; const of = (file) => fetch(`/admin/documents/${id}/answers?file=${file}`).then((reply) => reply.json()).then((form) => form.questions[0].answer); return Promise.all(['first', 'item'].map(of));";
+    s.run(read, &[json!(id)]).await
+}
+
+/// Waits until the server has those two answers to S-1.
+async fn wait_shipped(s: &Session, id: &str, both: [&str; 2]) -> TestResult<()> {
+    let mut has = json!(null);
+    for _ in 0..50 {
+        has = shipped(s, id).await?;
+        if has == json!(both) {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    Err(format!("the server has {has} in first and item, not {both:?}").into())
+}
+
+const SHIP_BUTTON: &str = ".markdown [data-ua=\"S-1\"]";
+
+/// JD-179 AMD02-AC-01: an answer kept without a connection is for the file
+/// it was given to, when that moved away and another one took its path.
+async fn a_draft_waits_for_its_file(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    sign_in_as_a_user(page).await?;
+    let id = asks_in_a_file(page).await?;
+    s.run(OFFLINE, &[]).await?;
+    ship(s, "Yes").await?;
+    wait_words(s, "[data-ua-unsaved]", "not saved").await?;
+    open_document(page, &id).await?;
+    rename_item(page, &id).await?;
+    another_item(page, &id).await?;
+
+    open_file(page, &id, "item").await?;
+    let says = words(s, SHIP_BUTTON).await?;
+    ensure(says == "Answer", || format!("the new file says {says:?}"))?;
+    ship(s, "No").await?;
+    wait_shipped(s, &id, ["", "No"]).await?;
+
+    open_file(page, &id, "first").await?;
+    wait_words(s, SHIP_BUTTON, "✓ Yes").await?;
+    wait_saved(s).await?;
+    wait_shipped(s, &id, ["Yes", "No"]).await?;
+    for (file, says) in [("item", "✓ No"), ("first", "✓ Yes")] {
+        open_file(page, &id, file).await?;
+        wait_words(s, SHIP_BUTTON, says).await?;
+    }
+    Ok(())
+}
+
+/// The same, with the page open all the while: it comes to show the new
+/// file, and nothing of the old one stays in it.
+async fn an_open_page_comes_to_show_another_file(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    sign_in_as_a_user(page).await?;
+    let id = asks_in_a_file(page).await?;
+    s.run(OFFLINE, &[]).await?;
+    ship(s, "Yes").await?;
+    wait_words(s, "[data-ua-unsaved]", "not saved").await?;
+    // The page waits with the update, so that it never sees the file gone.
+    s.run(SELECT, &[]).await?;
+    rename_item(page, &id).await?;
+    another_item(page, &id).await?;
+    s.run(UNSELECT, &[]).await?;
+    wait_swaps(s, 1).await?;
+    wait_words(s, SHIP_BUTTON, "Answer").await?;
+    wait_words(s, ".doc-head [role=status]", "S-1").await?;
+    s.run("window.joedocsOnline();", &[]).await?;
+    ship(s, "No").await?;
+    wait_shipped(s, &id, ["", "No"]).await?;
+    wait_words(s, SHIP_BUTTON, "✓ No").await?;
+
+    open_file(page, &id, "first").await?;
+    wait_words(s, SHIP_BUTTON, "✓ Yes").await?;
+    wait_saved(s).await?;
+    wait_shipped(s, &id, ["Yes", "No"]).await
+}
+
+const SELECT: &str = "getSelection().selectAllChildren(document.querySelector('.markdown'));";
+const UNSELECT: &str = "getSelection().removeAllRanges();";
+
+/// Holds the first save, and then the reply to it, until
+/// `window.joedocsStep()`; `window.joedocsAt` says where it is.
+const IN_STEPS: &str = "
+const real = window.fetch;
+let go = null;
+window.joedocsStep = () => go();
+window.fetch = async (...args) => {
+  if (args[1]?.method !== 'POST' || window.joedocsAt) { return real(...args); }
+  window.joedocsAt = 'asked';
+  await new Promise((next) => { go = next; });
+  const reply = await real(...args);
+  window.joedocsAt = 'replied';
+  await new Promise((next) => { go = next; });
+  window.joedocsAt = 'done';
+  return reply;
+};";
+
+async fn wait_at(s: &Session, at: &str) -> TestResult<()> {
+    let is = format!("return window.joedocsAt === '{at}';");
+    s.wait_for(&format!("the save to be {at}"), &is, WAIT)
+        .await?;
+    Ok(())
+}
+
+/// JD-179 AMD02-AC-02: the reply about a file that was renamed arrives when
+/// the page shows the new one at its path.
+async fn a_reply_about_another_file_changes_nothing(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    sign_in_as_a_user(page).await?;
+    let id = asks_in_a_file(page).await?;
+    s.run(IN_STEPS, &[]).await?;
+    ship(s, "Yes").await?;
+    wait_at(s, "asked").await?;
+    s.run(SELECT, &[]).await?;
+    rename_item(page, &id).await?;
+    another_item(page, &id).await?;
+    s.run("window.joedocsStep();", &[]).await?;
+    wait_at(s, "replied").await?;
+    s.run(UNSELECT, &[]).await?;
+    wait_swaps(s, 1).await?;
+    s.run("window.joedocsStep();", &[]).await?;
+    wait_at(s, "done").await?;
+    wait_shipped(s, &id, ["Yes", ""]).await?;
+    let says = words(s, SHIP_BUTTON).await?;
+    ensure(says == "Answer", || format!("the new file says {says:?}"))?;
+    ship(s, "No").await?;
+    wait_shipped(s, &id, ["Yes", "No"]).await?;
+    let file = text(
+        s,
+        "return document.querySelector('[data-ua-parts]').dataset.file;",
+    )
+    .await?;
+    ensure(file == "item", || format!("the panel is for {file:?}"))?;
+    // The browser keeps nothing that the server has.
+    wait_saved(s).await
+}
+
+/// A page that saw its file go away still shows that file, and is about it
+/// under its new name, whatever else comes to its path; the check before
+/// sending too.
+async fn a_page_left_behind_answers_its_own_file(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    sign_in_as_a_user(page).await?;
+    let id = asks_in_a_file(page).await?;
+    ship(s, "Yes").await?;
+    wait_saved(s).await?;
+    point(s, "[data-ua-bar] [data-ua-act=check]").await?;
+    wait_words(s, "[data-ua-check][open]", "Your answers (1)").await?;
+    rename_item(page, &id).await?;
+    another_item(page, &id).await?;
+    s.run(
+        "window.joedocsLooked = 0;
+         new PerformanceObserver((seen) => { window.joedocsLooked += seen.getEntries().filter((one) => one.name.includes('/answers')).length; }).observe({ type: 'resource' });
+         window.dispatchEvent(new Event('focus'));",
+        &[],
+    )
+    .await?;
+    s.wait_for("the form", "return window.joedocsLooked > 0;", WAIT)
+        .await?;
+    // It was checked under the old name.
+    point(s, "[data-ua-check] [type=submit]").await?;
+    wait_words(
+        s,
+        "[data-ua-alert]:not([hidden])",
+        "a question or an answer changed since you checked them",
+    )
+    .await?;
+    point(s, "[data-ua-check] [type=submit]").await?;
+    wait_words(s, "[data-ua-top]", "You submitted your answers as").await?;
+    let sent = last_sent(page, &id).await?;
+    ensure(sent["answers"]["file"] == "first", || {
+        format!("sent {sent}")
+    })
+}
+
 const COUNT_SWAPS: &str = "window.joedocsSwaps = 0; document.addEventListener('joedocs:swapped', () => { window.joedocsSwaps += 1; });";
 
 async fn wait_swaps(s: &Session, count: u64) -> TestResult<()> {
@@ -1424,6 +1643,30 @@ in_both!(
     firefox_answers_survive_a_lost_connection,
     "answers-offline",
     answer_without_a_connection
+);
+in_both!(
+    chrome_a_draft_waits_for_its_file,
+    firefox_a_draft_waits_for_its_file,
+    "answers-file-draft",
+    a_draft_waits_for_its_file
+);
+in_both!(
+    chrome_an_open_page_comes_to_show_another_file,
+    firefox_an_open_page_comes_to_show_another_file,
+    "answers-file-open",
+    an_open_page_comes_to_show_another_file
+);
+in_both!(
+    chrome_a_reply_about_another_file_changes_nothing,
+    firefox_a_reply_about_another_file_changes_nothing,
+    "answers-file-reply",
+    a_reply_about_another_file_changes_nothing
+);
+in_both!(
+    chrome_a_page_left_behind_answers_its_own_file,
+    firefox_a_page_left_behind_answers_its_own_file,
+    "answers-file-behind",
+    a_page_left_behind_answers_its_own_file
 );
 in_both!(
     chrome_a_revision_arrives_while_answering,

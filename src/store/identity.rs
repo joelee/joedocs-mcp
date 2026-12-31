@@ -125,6 +125,13 @@ impl FileHistory {
             .map(|(file, _)| file)
     }
 
+    /// What only the file that was at `path` at `revision` has, under every
+    /// name it had: the revision that made it, and the path it was made at.
+    pub(super) fn made(&self, path: &str, revision: u64) -> Option<(u64, &str)> {
+        let made = &self.steps.get(self.file(path, revision)?)?.change;
+        Some((made.revision, &made.path))
+    }
+
     /// The path now of the file that was at `path` at `revision`, or the
     /// revision at which it left the document.
     pub(super) fn now(&self, path: &str, revision: u64) -> Result<&str, u64> {

@@ -35,7 +35,8 @@ pub(crate) fn page(
 }
 
 /// `GET /admin/documents/{id}/answers`, with `file` for a file other than
-/// the main one: the person's form as it is now.
+/// the main one: the person's form as it is now. With `revision`, it is that
+/// of the file that was called `file` then, wherever it is now.
 fn form(
     store: &Store,
     state: &WebState,
@@ -44,13 +45,19 @@ fn form(
     id: &str,
 ) -> Result<Response, WebError> {
     let user = user_of(session)?;
+    let revision = match request.query("revision") {
+        Some(revision) => whole(revision, "revision")?,
+        None => {
+            store
+                .document_info(id)
+                .map_err(|e| WebError::from_store(&e))?
+                .revision
+        }
+    };
     let page = AnswerPage {
         document_id: id,
         file: request.query("file").filter(|file| !file.is_empty()),
-        revision: store
-            .document_info(id)
-            .map_err(|e| WebError::from_store(&e))?
-            .revision,
+        revision,
     };
     let form = store
         .answer_form(&user.id, &page)
@@ -184,10 +191,13 @@ fn page_of<'a>(request: &'a WebRequest, id: &'a str) -> Result<AnswerPage<'a>, W
 }
 
 fn number_of(request: &WebRequest, field: &str) -> Result<u64, WebError> {
-    request
-        .form(field)
-        .and_then(|number| number.parse().ok())
-        .ok_or_else(|| invalid(&format!("{field} must be a whole number")))
+    whole(request.form(field).unwrap_or_default(), field)
+}
+
+fn whole(number: &str, field: &str) -> Result<u64, WebError> {
+    number
+        .parse()
+        .map_err(|_| invalid(&format!("{field} must be a whole number")))
 }
 
 fn invalid(message: &str) -> WebError {

@@ -1,4 +1,4 @@
-<div class="ua-parts" data-ua-parts data-document="{{ view.id }}" data-file="{{ view.file }}" data-user="{{ view.user }}" data-csrf="{{ view.csrf }}" data-revision="{{ view.form.revision }}" data-base="{{ view.form.base }}" data-state="{{ view.form.state }}" data-now="{{ view.form.now }}" data-comments="{{ view.comments }}"{% if let Some(sent) = view.sent %} data-sent="{{ sent.id }}"{% endif %}{% if view.locked %} data-locked{% endif %}>
+<div class="ua-parts" data-ua-parts data-document="{{ view.id }}" data-file="{{ view.file }}" data-file-id="{{ view.form.file_id }}" data-user="{{ view.user }}" data-csrf="{{ view.csrf }}" data-revision="{{ view.form.revision }}" data-base="{{ view.form.base }}" data-state="{{ view.form.state }}" data-now="{{ view.form.now }}" data-comments="{{ view.comments }}"{% if let Some(sent) = view.sent %} data-sent="{{ sent.id }}"{% endif %}{% if view.locked %} data-locked{% endif %}>
 {% if view.total > 0 %}
 <section class="ua-bar" aria-label="Your answers" data-ua-bar{% if !view.started || view.locked %} hidden{% endif %}>
   <p class="ua-tally"><span class="ua-wide">Answered: </span><strong data-ua-tally>{{ view.done }} of {{ view.total }}</strong><span class="ua-unsaved" data-ua-unsaved hidden>not saved</span></p>
@@ -72,7 +72,7 @@
 </dialog>
 {% endif %}{% endif %}
 {% if !view.locked %}
-<dialog id="ua-check" class="wide" aria-labelledby="ua-check-heading" data-ua-check data-state="{{ view.form.state }}" data-revision="{{ view.form.revision }}">
+<dialog id="ua-check" class="wide" aria-labelledby="ua-check-heading" data-ua-check data-file="{{ view.file }}" data-state="{{ view.form.state }}" data-revision="{{ view.form.revision }}">
   <form class="stack">
     <h2 id="ua-check-heading">Check your answers</h2>
     <div class="ua-rows" tabindex="0" role="group" aria-label="Your answers">

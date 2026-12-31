@@ -363,6 +363,19 @@ impl<'a> DocumentAnswers<'a> {
         self.key(file, self.row.revision)
     }
 
+    /// What tells the file at `file` now from every other one of the
+    /// document, whatever they were called ([`AnswerForm::file_id`]).
+    pub(super) fn file_id(&self, file: Option<&str>) -> String {
+        let Some(path) = file else {
+            return String::new();
+        };
+        let (revision, first) = self
+            .files
+            .made(path, self.row.revision)
+            .unwrap_or((0, path));
+        format!("{revision}/{first}")
+    }
+
     /// Where the file is now that was at `file` at `revision`.
     pub(super) fn place(&self, file: Option<&str>, revision: u64) -> AnsweredFile {
         match file {

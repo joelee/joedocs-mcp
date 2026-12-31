@@ -994,6 +994,39 @@ fn unsent_answers_stay_with_their_file() {
     assert_eq!(shown(&again, "S-1").answer, "no");
 }
 
+/// JD-179 AMD02-D-02: a form says which file it is of: the same under every
+/// name of that file, and another one for a later file at its path.
+#[test]
+fn a_form_says_which_file_it_is_of() {
+    const ITEM: &str = "Ship it? <!-- ua:S-1 yesno required -->\n";
+    let mut fx = asking();
+    let wendy = user(&fx, "wendy");
+    let of = |store: &Store, file: Option<&str>| {
+        let page = AnswerPage {
+            document_id: "JD-1",
+            file,
+            revision: store.document_info("JD-1").unwrap().revision,
+        };
+        store.answer_form(&wendy, &page).unwrap().file_id
+    };
+    let main = of(&fx.store, None);
+    let old = of(&fx.store, Some("item"));
+    assert_ne!(old, main);
+    fx.store
+        .rename_file(&actor(), "JD-1", "item", "first", None)
+        .unwrap();
+    assert_eq!(of(&fx.store, Some("first")), old);
+    add_file(&mut fx, "JD-1", "item", ITEM);
+    let new = of(&fx.store, Some("item"));
+    assert!(new != old && new != main, "{new:?}");
+    let all = |store: &Store| [None, Some("first"), Some("item")].map(|file| of(store, file));
+    let ids = [main, old, new];
+    fx.store.reindex().unwrap();
+    assert_eq!(all(&fx.store), ids, "after reindex");
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(all(&restored(&fx, dir.path())), ids, "after a restore");
+}
+
 #[test]
 fn unsent_answers_go_with_a_removed_user() {
     let mut fx = asking();

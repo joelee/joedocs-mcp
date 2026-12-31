@@ -98,38 +98,43 @@
   };
 
   // --- Answers the server does not have yet -------------------------------
-  // By question: `{ answer, comment, at, revision, refused }`. `answer` is
-  // left out while only the comment changed; `at` is when it was given, by
-  // the server's clock; `revision` is the one whose question was answered;
-  // `refused` is why the server will not have it. A Map, as a question's ID
-  // may be `__proto__`.
-  const KEY = `joedocs-answers:${parts.dataset.user}:${parts.dataset.document}:${parts.dataset.file}`;
+  // By question: `{ answer, comment, at, file, revision, refused }`. `answer`
+  // is left out while only the comment changed; `at` is when it was given, by
+  // the server's clock; `revision` is the one whose question was answered,
+  // and `file` what the file was called then; `refused` is why the server
+  // will not have it. A Map, as a question's ID may be `__proto__`.
   const unsaved = new Map();
-  const read = () => {
+  // Where they are kept: under what the server calls the file whatever its
+  // path is, as another file can take that (AMD02-D-02).
+  const keyOf = () => `joedocs-answers:${parts.dataset.user}:${parts.dataset.document}:${parts.dataset.fileId}`;
+  const read = (key) => {
     try {
-      const { base, answers } = JSON.parse(localStorage.getItem(KEY));
+      const { base, answers } = JSON.parse(localStorage.getItem(key));
       return { base, answers: new Map(answers) };
     } catch {
       return null;
     }
   };
-  // Another tab of this page may keep answers of its own there.
-  const keep = (saved = []) => {
-    const before = read();
-    const answers = before?.base === parts.dataset.base ? before.answers : new Map();
+  // Another tab of this page may keep answers of its own there. `key` is that
+  // of another file when the page has come to show this one since.
+  const keep = (saved = [], key = keyOf()) => {
+    const isHere = key === keyOf();
+    const before = read(key);
+    const base = isHere ? parts.dataset.base : before?.base;
+    const answers = before && before.base === base ? before.answers : new Map();
     for (const [id, one] of saved) {
       if (answers.get(id)?.at <= one.at) {
         answers.delete(id);
       }
     }
-    for (const [id, one] of unsaved) {
+    for (const [id, one] of isHere ? unsaved : []) {
       answers.set(id, one);
     }
     try {
       if (answers.size) {
-        localStorage.setItem(KEY, JSON.stringify({ base: parts.dataset.base, answers: [...answers] }));
+        localStorage.setItem(key, JSON.stringify({ base, answers: [...answers] }));
       } else {
-        localStorage.removeItem(KEY);
+        localStorage.removeItem(key);
       }
     } catch {
       // Without storage they are kept while the page is open.
@@ -138,13 +143,13 @@
   const waiting = () => [...unsaved.keys()];
   // Takes `batch`, answers the server has or that are left out, out of what
   // is kept; not one that the person changed since.
-  const settle = (batch) => {
+  const settle = (batch, key = keyOf()) => {
     for (const [id, one] of batch) {
       if (unsaved.get(id) === one) {
         unsaved.delete(id);
       }
     }
-    keep(batch);
+    keep(batch, key);
   };
 
   // --- Painting what the server has not said yet --------------------------
@@ -225,11 +230,13 @@
       return;
     }
     const before = unsaved.get(id);
+    const { file, revision } = before && !answered ? before : { file: parts.dataset.file, revision: form.dataset.revision };
     unsaved.set(id, {
       ...(answered || before?.answer !== undefined ? { answer: valueOf(form) } : {}),
       comment: commentOf(form),
       at: Math.round(Date.now() + ahead),
-      revision: before && !answered ? before.revision : form.dataset.revision,
+      file,
+      revision,
     });
     keep();
     if (answered) {
@@ -267,16 +274,18 @@
   }
   const SIGNED_OUT = "you are signed out: sign in again in another tab, and this page goes on";
   const address = (path) => `/admin/documents/${parts.dataset.document}/answers${path}`;
+  // Without `fields` it reads the form. Each request names the file with the
+  // revision at which it was called so: the server finds it wherever it is.
   const request = async (path, fields, options = {}) => {
-    const file = parts.dataset.file;
+    const { file, revision } = parts.dataset;
     const asked = Date.now();
     let response;
     try {
-      response = await fetch(fields ? address(path) : `${address(path)}?${new URLSearchParams({ file })}`, {
+      response = await fetch(fields ? address(path) : `${address(path)}?${new URLSearchParams({ file, revision })}`, {
         method: fields ? "POST" : "GET",
         credentials: "same-origin",
         signal: AbortSignal.timeout(TIMEOUT_MS),
-        body: fields && new URLSearchParams({ csrf: parts.dataset.csrf, file, ...fields }),
+        body: fields && new URLSearchParams({ csrf: parts.dataset.csrf, ...fields }),
         ...options,
       });
     } catch {
@@ -316,6 +325,7 @@
     });
 
   const bodyOf = (batch) => ({
+    file: batch[0][1].file,
     revision: batch[0][1].revision,
     base: parts.dataset.base,
     // What is undefined is left out.
@@ -340,6 +350,7 @@
       return !waiting().length;
     }
     while (batch.length) {
+      const key = keyOf();
       if (alone) {
         batch = batch.slice(0, 1);
       }
@@ -349,12 +360,16 @@
           renew = false;
         } else {
           const reply = await request("", bodyOf(batch));
-          settle(batch);
+          settle(batch, key);
           renewed = false;
           place(parsed(reply));
         }
       } catch (error) {
         refusal(error);
+        if (key !== keyOf()) {
+          // The page shows another file by now, and saves what is for that.
+          return false;
+        }
         if (error.status === 400 && batch.length > 1) {
           alone = true;
         } else if (error.status === 400) {
@@ -405,8 +420,9 @@
   // The page may never come back: a last try that outlives it.
   const leave = () => {
     const batch = nextBatch();
+    const key = keyOf();
     if (batch.length) {
-      request("", bodyOf(batch), { keepalive: true }).then(() => settle(batch)).catch(refusal);
+      request("", bodyOf(batch), { keepalive: true }).then(() => settle(batch, key)).catch(refusal);
     }
   };
 
@@ -541,6 +557,38 @@
     }
     return news;
   };
+  // Has `parts` say what `fresh` says of the file.
+  const describe = (fresh) => {
+    for (const { name } of [...parts.attributes]) {
+      if (name !== "class" && !fresh.hasAttribute(name)) {
+        parts.removeAttribute(name);
+      }
+    }
+    for (const { name, value } of fresh.attributes) {
+      parts.setAttribute(name, value);
+    }
+  };
+  const replaceAll = (fresh) => {
+    parts.replaceChildren(...document.importNode(fresh, true).childNodes);
+    order = [...parts.querySelectorAll("[data-ua-form]")].map((form) => form.dataset.uaForm);
+  };
+  // The page has come to show another file, which took the path of the one it
+  // showed (AMD02-REQ-01). What was not saved for that one stays kept for it.
+  const turnTo = (fresh) => {
+    const left = waiting().join(", ");
+    leave();
+    clearTimeout(timer);
+    close({ focus: false });
+    unsaved.clear();
+    describe(fresh);
+    replaceAll(fresh);
+    word = FILLED;
+    trouble = false;
+    start();
+    if (left) {
+      tell(`This page shows another file now. What you answered to ${left} is kept for the file that was here: open that one to go on.`);
+    }
+  };
   // Puts `next`, the parsed parts of a reply or a whole page, in place.
   // `inCheck` is set by the check itself, which then shows what is new.
   const place = (next, { swapped = false, inCheck = false } = {}) => {
@@ -558,6 +606,13 @@
       location.reload();
       return;
     }
+    if (fresh.dataset.fileId !== parts.dataset.fileId) {
+      // A reply about the file that was here before is not for this page.
+      if (swapped) {
+        turnTo(fresh);
+      }
+      return;
+    }
     if (!swapped && Number(fresh.dataset.revision) < Number(parts.dataset.revision)) {
       // It was on its way when the new revision came, after which the
       // answers are read again.
@@ -569,19 +624,11 @@
       lost(fresh.dataset.sent);
     }
     leaveAccepted([...fresh.querySelectorAll("[data-ua-form]")]);
-    for (const { name } of [...parts.attributes]) {
-      if (name !== "class" && !fresh.hasAttribute(name)) {
-        parts.removeAttribute(name);
-      }
-    }
-    for (const { name, value } of fresh.attributes) {
-      parts.setAttribute(name, value);
-    }
+    describe(fresh);
     let news = [];
     if (!panel() || !fresh.querySelector("[data-ua-panel]")) {
       close({ focus: false });
-      parts.replaceChildren(...document.importNode(fresh, true).childNodes);
-      order = [...parts.querySelectorAll("[data-ua-form]")].map((form) => form.dataset.uaForm);
+      replaceAll(fresh);
     } else {
       news = placeForms(next, wasLocked);
       bar().hidden = fresh.querySelector("[data-ua-bar]").hidden;
@@ -784,6 +831,7 @@
   // why nothing was sent.
   const check = async (text = "") => {
     close({ focus: false });
+    const key = keyOf();
     let problem = text;
     let next = null;
     const saved = await flush();
@@ -793,6 +841,9 @@
     } catch (error) {
       refusal(error);
       problem = `Not sent: ${error.message}.`;
+    }
+    if (key !== keyOf()) {
+      return;
     }
     const refused = waiting().find((id) => unsaved.get(id).refused);
     if (!problem && refused) {
@@ -811,8 +862,7 @@
     }
     if (fresh) {
       dialog.replaceChildren(...document.importNode(fresh, true).childNodes);
-      dialog.dataset.state = fresh.dataset.state;
-      dialog.dataset.revision = fresh.dataset.revision;
+      Object.assign(dialog.dataset, fresh.dataset);
     }
     warn(problem);
     if (dialog.open) {
@@ -841,8 +891,8 @@
     button.setAttribute("aria-busy", "true");
     warn("");
     try {
-      const { revision, state } = dialog.dataset;
-      const reply = await inTurn(() => request(`/${kind}`, { revision, state }));
+      const { file, revision, state } = dialog.dataset;
+      const reply = await inTurn(() => request(`/${kind}`, { file, revision, state }));
       dialog.close();
       place(parsed(reply.form));
       focusHead();
@@ -1003,26 +1053,30 @@
   window.visualViewport?.addEventListener("scroll", keyboard);
 
   // --- At the start -------------------------------------------------------
-  const kept = read();
-  for (const [id, one] of kept?.answers || []) {
-    unsaved.set(id, one);
-  }
-  if (kept?.base === parts.dataset.base) {
-    leaveAccepted(forms());
-    for (const [id, one] of unsaved) {
-      const form = formOf(id);
-      if (form && !locked()) {
-        fill(form, one);
-        if (one.answer !== undefined) {
-          paint(form);
+  // Fills in what this browser kept for the file, and saves it.
+  const start = () => {
+    const kept = read(keyOf());
+    for (const [id, one] of kept?.answers || []) {
+      unsaved.set(id, one);
+    }
+    if (kept?.base === parts.dataset.base) {
+      leaveAccepted(forms());
+      for (const [id, one] of unsaved) {
+        const form = formOf(id);
+        if (form && !locked()) {
+          fill(form, one);
+          if (one.answer !== undefined) {
+            paint(form);
+          }
         }
       }
+      flush();
+    } else if (kept) {
+      lost(parts.dataset.sent);
     }
-    flush();
-  } else if (kept) {
-    lost(parts.dataset.sent);
-  }
-  paintBar();
+    paintBar();
+  };
+  start();
   const here = new URL(location.href);
   if (here.searchParams.get("done") === "revoked") {
     const id = here.hash.replace(/^#amend-/, "");

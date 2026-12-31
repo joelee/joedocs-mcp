@@ -94,6 +94,10 @@ pub struct AnswerForm {
     pub document_id: String,
     /// The file's path now; `None` for the main file.
     pub file: Option<String>,
+    /// The file whatever it is called: the same after it is renamed, and
+    /// another one for a later file at its path; empty for the main file
+    /// (JD-179 AMD02-D-02).
+    pub file_id: String,
     /// The document's revision.
     pub revision: u64,
     /// The number of the person's last set for the file; 0 for none.
@@ -647,6 +651,7 @@ impl Store {
         let form = AnswerForm {
             document_id: all.row.id.clone(),
             file: file.map(str::to_owned),
+            file_id: all.file_id(file),
             revision: all.row.revision,
             base,
             status,
