@@ -98,6 +98,12 @@ pub struct AnswerForm {
     pub base: u64,
     /// Where that set stands; `None` for none, or a removed one.
     pub status: Option<AnswerStatus>,
+    /// The number of the person's set that an agent accepted and that still
+    /// stands: its answers stay as they are.
+    pub accepted: Option<u64>,
+    /// Whether nothing in it can change: the answers are sent, or accepted
+    /// with nothing needed left open.
+    pub locked: bool,
     /// The questions, and what the form shows for each.
     pub questions: Vec<FormQuestion>,
     /// The IDs of questions the person answered that the file no longer
@@ -108,12 +114,6 @@ pub struct AnswerForm {
 }
 
 impl AnswerForm {
-    /// Whether the answers are sent and can only be read.
-    #[must_use]
-    pub fn is_locked(&self) -> bool {
-        self.status.is_some_and(AnswerStatus::locks)
-    }
-
     /// The questions that keep the answers from being submitted: needed and
     /// open, or changed and not looked at.
     pub fn open(&self) -> impl Iterator<Item = &FormQuestion> {
@@ -126,7 +126,10 @@ impl AnswerForm {
         let questions: Vec<Value> = self
             .questions
             .iter()
-            .map(|FormQuestion { question, shown }| {
+            .map(|asked| {
+                let FormQuestion {
+                    question, shown, ..
+                } = asked;
                 let earlier = shown.earlier.as_ref().map(|earlier| &earlier.given);
                 serde_json::json!([
                     question.id,
@@ -139,6 +142,7 @@ impl AnswerForm {
                     shown.from.as_str(),
                     shown.comment,
                     earlier,
+                    asked.accepted_in(),
                 ])
             })
             .collect();
@@ -147,6 +151,7 @@ impl AnswerForm {
             self.file,
             self.base,
             self.status.map(AnswerStatus::as_str),
+            self.accepted,
             questions,
         ]);
         let hash = sha256(shown.to_string().as_bytes());
@@ -367,14 +372,20 @@ fn text(id: &str, set: &AnswerSetRow) -> String {
     } else {
         "Answers to"
     };
+    let accepted = set.answers.iter().filter(|a| a.accepted_in.is_some());
+    let accepted = accepted.count();
     let given = set.answers.iter().filter(|a| a.answer.is_some());
-    let answered = given.clone().filter(|a| a.confirmed).count();
-    let unconfirmed = given.count() - answered;
-    let open = set.answers.len() - answered - unconfirmed;
+    let confirmed = given.clone().filter(|a| a.confirmed).count();
+    let unconfirmed = given.count() - confirmed;
+    let open = set.answers.len() - confirmed - unconfirmed;
+    let answered = confirmed - accepted;
     let mut out = format!(
         "**{what} the questions of {name}, revision {}:** {answered} answered",
         set.revision
     );
+    if accepted > 0 {
+        let _ = write!(out, ", {accepted} accepted before");
+    }
     if unconfirmed > 0 {
         let _ = write!(out, ", {unconfirmed} not confirmed");
     }
@@ -393,7 +404,9 @@ fn text(id: &str, set: &AnswerSetRow) -> String {
         let kind = &answer.asked.kind;
         match &answer.answer {
             Some(given) if answer.confirmed => {
-                let _ = writeln!(out, "  - **Answer:** {}", said(kind, given));
+                let before = answer.accepted_in.as_ref();
+                let before = before.map_or_else(String::new, |id| format!(", accepted in {id}"));
+                let _ = writeln!(out, "  - **Answer{before}:** {}", said(kind, given));
             }
             Some(given) => {
                 let from = match AnswerFrom::sent(answer) {
@@ -487,15 +500,26 @@ impl Store {
     fn opened(&self, user: &str, at: &Located<'_>) -> Result<Opened, Error> {
         let Located { all, file } = at;
         let file = file.as_deref();
-        let last = all.last_set(user, file);
-        let base = last.map_or(0, |set| set.number);
-        let status = match last {
+        let mut last = all.last_set(user, file);
+        let mut status = match last {
             Some(set) => all.standing_of(set.number)?.map(|set| set.status),
             None => None,
         };
+        let accepted = all.accepted_set(user, file)?;
+        let done = accepted.filter(|set| !all.leaves_open(file, set));
+        if done.is_some() && !status.is_some_and(AnswerStatus::is_pending) {
+            // What the agent accepted answers all it needs, whatever came
+            // after it and is over.
+            (last, status) = (done, Some(AnswerStatus::Accepted));
+        }
+        let locked = match status {
+            Some(AnswerStatus::Submitted | AnswerStatus::Returned) => true,
+            Some(AnswerStatus::Accepted) => done.is_some(),
+            _ => false,
+        };
+        let base = last.map_or(0, |set| set.number);
         let rows = db::unsent_answers(&self.conn, user, &all.row.id)?;
         let unsent = all.of_file(rows, file);
-        let locked = status.is_some_and(AnswerStatus::locks);
         // What was kept before the last set went into it, or was replaced
         // by it.
         let count: Vec<UnsentRow> = unsent
@@ -509,10 +533,12 @@ impl Store {
             revision: all.row.revision,
             base,
             status,
+            accepted: accepted.map(|set| set.number),
+            locked,
             questions: if locked {
                 sent_as_is(all, file, last)
             } else {
-                all.shown(file, last, &count)?
+                all.shown(file, (last, accepted), &count)?
             },
             gone: if locked {
                 Vec::new()
@@ -566,7 +592,8 @@ impl Store {
     ///
     /// Returns [`Error::RoleRequired`] for anyone but a signed-in person
     /// who may comment, [`Error::AnswersConflict`] when their answers are
-    /// sent or another browser sent some since, [`Error::Invalid`] for a
+    /// sent, when another browser sent some since or for an answer that is
+    /// accepted, [`Error::Invalid`] for a
     /// question the page does not have, an answer it does not take or one
     /// that is too long, and the errors of [`Store::answer_form`]. Nothing
     /// is then kept.
@@ -593,6 +620,7 @@ impl Store {
         if request.changes.is_empty() {
             return Ok(form);
         }
+        refuse_accepted(&form, &request.changes)?;
         let on_page = self.on_page(&request.page, &at)?;
         let now = self.clock.now().as_millisecond();
         let mut rows: Vec<UnsentRow> = unsent
@@ -704,13 +732,15 @@ impl Store {
             }
         }
         let row = self.set_to_send(&at, &form, role, request.feedback)?;
-        if row.feedback
-            && row
-                .answers
-                .iter()
-                .all(|a| !a.confirmed && a.comment.is_none())
-        {
-            return Err(Error::invalid("answers", "nothing is answered yet"));
+        let accepted = form.accepted.and_then(|number| at.all.set(number));
+        if row.feedback && says_nothing(&row, accepted) {
+            let since = form.accepted.map_or_else(String::new, |number| {
+                format!(" since {}-{number} was accepted", form.document_id)
+            });
+            return Err(Error::invalid(
+                "answers",
+                format!("nothing is answered yet{since}"),
+            ));
         }
         let content = text(&form.document_id, &row);
         let comment = NewComment {
@@ -1009,7 +1039,7 @@ fn conflict(id: &CommentId, row: &DocumentRow, set: &StandingSet, message: Strin
 }
 
 fn refuse_locked(form: &AnswerForm) -> Result<(), Error> {
-    if !form.is_locked() {
+    if !form.locked {
         return Ok(());
     }
     let id = format!("{}-{}", form.document_id, form.base);
@@ -1023,6 +1053,43 @@ fn refuse_locked(form: &AnswerForm) -> Result<(), Error> {
         comment: Some(id),
         status: form.status,
         message,
+    })
+}
+
+/// Refuses `changes` when one is to an answer that an agent accepted.
+fn refuse_accepted(form: &AnswerForm, changes: &[AnswerChange]) -> Result<(), Error> {
+    for change in changes {
+        let asked = form
+            .questions
+            .iter()
+            .find(|q| q.question.id == change.question);
+        if let Some(comment) = asked.and_then(FormQuestion::accepted_in) {
+            return Err(Error::AnswersConflict {
+                document: form.document_id.clone(),
+                comment: Some(comment.to_owned()),
+                status: Some(AnswerStatus::Accepted),
+                message: format!(
+                    "your answer to {} in {comment} is accepted, and stands until a question \
+                     changes; nothing was saved",
+                    change.question
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Whether feedback with the answers `row` tells the agent nothing: nothing
+/// at all, or nothing that is not in `accepted`, which it has accepted.
+fn says_nothing(row: &AnswerSetRow, accepted: Option<&AnswerSet>) -> bool {
+    row.answers.iter().all(|said| {
+        let before = accepted.and_then(|set| set.row.answers.iter().find(|a| a.id == said.id));
+        said.accepted_in.is_some()
+            || (!said.confirmed && said.comment.is_none())
+            || before.is_some_and(|before| {
+                (&before.answer, before.confirmed, &before.comment)
+                    == (&said.answer, said.confirmed, &said.comment)
+            })
     })
 }
 

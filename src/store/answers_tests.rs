@@ -502,7 +502,7 @@ fn a_new_form_shows_suggestions_and_what_must_be_answered() {
     use AnswerFrom::{Nothing, Suggested};
     let fx = asking();
     let form = form(&fx, "carl");
-    assert_eq!((form.base, form.status, form.is_locked()), (0, None, false));
+    assert_eq!((form.base, form.status, form.locked), (0, None, false));
     assert_eq!(seen(&form, "D-01"), ("Blue".into(), Suggested, false, None));
     assert_eq!(seen(&form, "D-02"), (String::new(), Nothing, false, None));
     assert_eq!(seen(&form, "D-03"), ("30".into(), Suggested, false, None));
@@ -545,7 +545,7 @@ fn a_form_after_a_change_follows_every_row_of_the_table() {
     fx.store.edit(&actor(), "JD-1", &edits, None, None).unwrap();
     let form = form(&fx, "wendy");
     assert_eq!(
-        (form.status, form.is_locked()),
+        (form.status, form.locked),
         (Some(AnswerStatus::Outdated), false)
     );
     assert_eq!(
@@ -1023,6 +1023,391 @@ fn feedback_says_something_and_answers_leave_nothing_open() {
     };
     let error = refused(&mut fx, |fx| fx.store.send_answers(&by, &send));
     assert!(invalid(&error, "file"), "{error:?}");
+}
+
+/// JD-1 with `wendy`'s feedback JD-1-1, which an agent accepted: D-01 is
+/// answered, and D-02, which is needed, is open. She answered D-04 after she
+/// sent it and before it was accepted.
+fn accepted_feedback() -> Fixture {
+    let mut fx = asking();
+    let page = page(&fx, None);
+    let changes = [
+        change("D-01", Some("Red"), "Like the logo."),
+        change("D-02", None, "Ask Sam."),
+    ];
+    save_on(&mut fx, "wendy", page, &changes).unwrap();
+    try_send(&mut fx, "wendy", true).unwrap();
+    answer(&mut fx, "wendy", &[("D-04", "yes")]);
+    accept(&mut fx, "JD-1-1").unwrap();
+    fx
+}
+
+/// The questions of `form` whose answer an agent accepted, and in which
+/// comment.
+fn fixed(form: &AnswerForm) -> Vec<(&str, &str)> {
+    let questions = form.questions.iter();
+    questions
+        .filter_map(|q| Some((q.question.id.as_str(), q.accepted_in()?)))
+        .collect()
+}
+
+/// What set `number` of JD-1 says was accepted before, and in which comment.
+fn accepted_before(fx: &Fixture, number: u64) -> Vec<(String, String)> {
+    let sets = fx.store.answer_sets("JD-1").unwrap();
+    let set = sets.iter().find(|set| set.set.number == number).unwrap();
+    let answers = set.set.row.answers.iter();
+    answers
+        .filter_map(|said| Some((said.id.clone(), said.accepted_in.clone()?)))
+        .collect()
+}
+
+/// Everything about JD-1's answers that people and agents see, which must
+/// be the same when it is read back from the vault.
+fn read_back(fx: &mut Fixture) {
+    let seen = |fx: &Fixture| {
+        (
+            fx.store.answer_sets("JD-1").unwrap(),
+            waiting(fx),
+            form(fx, "wendy"),
+        )
+    };
+    let before = seen(fx);
+    fx.store.reindex().unwrap();
+    assert_eq!(seen(fx), before);
+    assert_eq!(fx.store.check().unwrap().problems(), 0);
+}
+
+#[test]
+fn what_accepted_feedback_left_open_is_answered_later() {
+    use AnswerStatus::{Accepted, Outdated, Submitted};
+    let mut fx = accepted_feedback();
+    read_back(&mut fx);
+    // What waits on the Board can be answered: the form is open for it, and
+    // an answer given before the accept is still there.
+    assert_eq!(waiting(&fx), ["D-02", "item/S-1"]);
+    let open = form(&fx, "wendy");
+    assert!(!open.locked);
+    assert_eq!((open.base, open.status), (1, Some(Accepted)));
+    assert_eq!(open.accepted, Some(1));
+    assert_eq!(fixed(&open), [("D-01", "JD-1-1")]);
+    let red = shown(&open, "D-01");
+    assert_eq!((red.answer.as_str(), red.from), ("Red", AnswerFrom::Own));
+    assert_eq!(red.comment, "Like the logo.");
+    assert_eq!(shown(&open, "D-02").comment, "Ask Sam.");
+    assert_eq!(shown(&open, "D-03").from, AnswerFrom::Suggested);
+    let build = shown(&open, "D-04");
+    assert_eq!(
+        (build.answer.as_str(), build.from),
+        ("yes", AnswerFrom::Own)
+    );
+    let needed: Vec<_> = open.open().map(|q| q.question.id.as_str()).collect();
+    assert_eq!(needed, ["D-02"]);
+
+    // The accepted answer stays: a change to it is refused, with all that
+    // came with it.
+    let page = page(&fx, None);
+    for changes in [
+        vec![change("D-01", Some("Green"), "")],
+        vec![change("D-01", None, "Or not.")],
+        vec![
+            change("D-02", Some("There"), ""),
+            change("D-01", Some("Red"), ""),
+        ],
+    ] {
+        let error = refused(&mut fx, |fx| save_on(fx, "wendy", page, &changes));
+        assert!(conflicts(&error, Some(Accepted)), "{error:?}");
+        let message = error.to_string();
+        assert!(
+            message.contains("D-01") && message.contains("JD-1-1"),
+            "{message}"
+        );
+    }
+    let error = refused(&mut fx, |fx| try_send(fx, "wendy", false));
+    assert!(
+        error.to_string().contains("D-02 must be answered"),
+        "{error}"
+    );
+
+    // The rest goes as a second set, which holds the accepted answer too.
+    answer(&mut fx, "wendy", &[("D-02", "There")]);
+    assert_eq!(try_send(&mut fx, "wendy", false).unwrap(), "JD-1-2");
+    assert_eq!(stands(&fx), [(1, Accepted), (2, Submitted)]);
+    assert_eq!(waiting(&fx), ["item/S-1"]);
+    assert_eq!(
+        accepted_before(&fx, 2),
+        [("D-01".to_owned(), "JD-1-1".to_owned())]
+    );
+    let comment = read(&fx, &format!("{COMMENTS}/2.md"));
+    for says in [
+        "**Answers to the questions of JD-1, revision 2:** 2 answered, 1 accepted before, \
+         1 not confirmed.\n",
+        "  - **Answer, accepted in JD-1-1:** Red\n  - **Comment:** Like the logo.\n",
+        "  - **Answer:** There\n",
+        "accepted_in: JD-1-1\n",
+    ] {
+        assert!(comment.contains(says), "{says} in {comment}");
+    }
+    let sets = fx.store.answer_sets("JD-1").unwrap();
+    assert_eq!(sets[0].newer, None, "it is not replaced yet");
+    let said = &sets[1].set.row.answers;
+    assert_eq!(said[0].answer.as_deref(), Some("Red"));
+    assert!(said[0].confirmed);
+    assert_eq!(said[1].answer.as_deref(), Some("There"));
+    assert_eq!(said[3].answer.as_deref(), Some("yes"));
+    let sent = form(&fx, "wendy");
+    assert!(sent.locked);
+    assert_eq!(sent.status, Some(Submitted));
+    assert_eq!(fixed(&sent), [("D-01", "JD-1-1")]);
+    read_back(&mut fx);
+    let error = refused(&mut fx, |fx| revoke(fx, "wendy", "JD-1-1"));
+    assert!(conflicts(&error, Some(Accepted)), "{error:?}");
+
+    // Accepted, it takes the first one's place, and nothing is left to ask.
+    accept(&mut fx, "JD-1-2").unwrap();
+    assert_eq!(stands(&fx), [(1, Outdated), (2, Accepted)]);
+    let sets = fx.store.answer_sets("JD-1").unwrap();
+    assert_eq!(sets[0].newer, Some(2));
+    let done = form(&fx, "wendy");
+    assert!(done.locked);
+    assert_eq!((done.base, done.status), (2, Some(Accepted)));
+    read_back(&mut fx);
+}
+
+#[test]
+fn a_second_set_taken_back_leaves_the_accepted_one_standing() {
+    use AnswerStatus::{Accepted, Feedback, Outdated, Returned, Revoked, Submitted};
+    let mut fx = accepted_feedback();
+    // It may leave something open again, and be followed by another.
+    answer(&mut fx, "wendy", &[("D-04", "no")]);
+    try_send(&mut fx, "wendy", true).unwrap();
+    assert_eq!(stands(&fx), [(1, Accepted), (2, Feedback)]);
+    assert_eq!(waiting(&fx), ["D-02", "item/S-1"]);
+    let open = form(&fx, "wendy");
+    assert!(!open.locked);
+    assert_eq!((open.base, open.accepted), (2, Some(1)));
+    assert_eq!(fixed(&open), [("D-01", "JD-1-1")]);
+    answer(&mut fx, "wendy", &[("D-02", "There")]);
+    try_send(&mut fx, "wendy", false).unwrap();
+    assert_eq!(stands(&fx), [(1, Accepted), (2, Outdated), (3, Submitted)]);
+
+    // Returned, it is closed until it is revoked, as any set.
+    give_back(&mut fx, "JD-1-3").unwrap();
+    assert_eq!(status(&fx, "JD-1-1"), Accepted);
+    assert_eq!(status(&fx, "JD-1-3"), Returned);
+    let returned = fx.store.questions_waiting("JD-1").unwrap().returned;
+    assert_eq!(returned, [3]);
+    assert!(form(&fx, "wendy").locked);
+    read_back(&mut fx);
+
+    // Revoked, the first one counts again, and what was written is filled
+    // in.
+    revoke(&mut fx, "wendy", "JD-1-3").unwrap();
+    assert_eq!(stands(&fx), [(1, Accepted), (2, Outdated), (3, Revoked)]);
+    assert_eq!(waiting(&fx), ["D-02", "item/S-1"]);
+    let open = form(&fx, "wendy");
+    assert!(!open.locked);
+    assert_eq!((open.base, open.accepted), (3, Some(1)));
+    assert_eq!(fixed(&open), [("D-01", "JD-1-1")]);
+    assert_eq!(shown(&open, "D-02").answer, "There");
+    assert_eq!(shown(&open, "D-04").answer, "no");
+    let page = page(&fx, None);
+    let green = [change("D-01", Some("Green"), "")];
+    let error = refused(&mut fx, |fx| save_on(fx, "wendy", page, &green));
+    assert!(conflicts(&error, Some(Accepted)), "{error:?}");
+    read_back(&mut fx);
+
+    // Sent again and accepted: an answer keeps the set it was accepted in.
+    try_send(&mut fx, "wendy", true).unwrap();
+    accept(&mut fx, "JD-1-4").unwrap();
+    assert_eq!(status(&fx, "JD-1-1"), Outdated);
+    assert_eq!(status(&fx, "JD-1-4"), Accepted);
+    assert!(form(&fx, "wendy").locked);
+    assert_eq!(accepted_before(&fx, 4).len(), 1);
+}
+
+#[test]
+fn answers_accepted_in_turn_each_name_their_own_set() {
+    let mut fx = asking();
+    edit(&mut fx, "type:number default:30", "type:number required");
+    answer(&mut fx, "wendy", &[("D-01", "Red")]);
+    try_send(&mut fx, "wendy", true).unwrap();
+    accept(&mut fx, "JD-1-1").unwrap();
+    answer(&mut fx, "wendy", &[("D-02", "There")]);
+    try_send(&mut fx, "wendy", true).unwrap();
+    accept(&mut fx, "JD-1-2").unwrap();
+    let open = form(&fx, "wendy");
+    assert_eq!(fixed(&open), [("D-01", "JD-1-1"), ("D-02", "JD-1-2")]);
+    // Sending again what the agent has already accepted says nothing.
+    assert_eq!(waiting(&fx), ["D-03", "item/S-1"]);
+    let error = refused(&mut fx, |fx| try_send(fx, "wendy", true));
+    assert!(error.to_string().contains("nothing is answered"), "{error}");
+    answer(&mut fx, "wendy", &[("D-03", "14")]);
+    try_send(&mut fx, "wendy", false).unwrap();
+    let before = [("D-01", "JD-1-1"), ("D-02", "JD-1-2")];
+    assert_eq!(
+        accepted_before(&fx, 3),
+        before.map(|(id, set)| (id.to_owned(), set.to_owned()))
+    );
+    read_back(&mut fx);
+}
+
+#[test]
+fn a_question_that_changes_reopens_accepted_answers_at_any_point() {
+    type Point = (&'static str, fn(&mut Fixture));
+    let points: [Point; 7] = [
+        ("accepted", |_| {}),
+        ("saved", |fx| {
+            answer(fx, "wendy", &[("D-02", "There")]);
+        }),
+        ("sent", |fx| {
+            submit(fx, "wendy");
+        }),
+        ("returned", |fx| {
+            submit(fx, "wendy");
+            give_back(fx, "JD-1-2").unwrap();
+        }),
+        ("revoked", |fx| {
+            submit(fx, "wendy");
+            revoke(fx, "wendy", "JD-1-2").unwrap();
+        }),
+        ("accepted again", |fx| {
+            submit(fx, "wendy");
+            accept(fx, "JD-1-2").unwrap();
+        }),
+        ("sent as feedback", |fx| {
+            answer(fx, "wendy", &[("D-04", "no")]);
+            try_send(fx, "wendy", true).unwrap();
+        }),
+    ];
+    for (point, reach) in points {
+        let mut fx = accepted_feedback();
+        reach(&mut fx);
+        let written = shown(&form(&fx, "wendy"), "D-02");
+        edit(&mut fx, "Which colour?", "Which paint?");
+        for (number, status) in stands(&fx) {
+            let revoked = (number, point) == (2, "revoked");
+            let wanted = if revoked {
+                AnswerStatus::Revoked
+            } else {
+                AnswerStatus::Outdated
+            };
+            assert_eq!(status, wanted, "{point}: JD-1-{number}");
+        }
+        assert!(waiting(&fx).contains(&"D-01".to_owned()), "{point}");
+        let open = form(&fx, "wendy");
+        assert!(!open.locked, "{point}");
+        assert_eq!(open.accepted, None, "{point}");
+        assert_eq!(fixed(&open), [], "{point}");
+        assert_eq!(shown(&open, "D-01").from, AnswerFrom::Previous, "{point}");
+        assert_eq!(shown(&open, "D-02"), written, "{point}");
+        read_back(&mut fx);
+        // All of it can change now, and none of it is an accepted answer.
+        answer(&mut fx, "wendy", &[("D-01", "Green"), ("D-02", "Here")]);
+        let id = try_send(&mut fx, "wendy", false).unwrap();
+        let number = id.parse::<CommentId>().unwrap().number();
+        assert_eq!(accepted_before(&fx, number), [], "{point}");
+        accept(&mut fx, &id).unwrap();
+        assert!(form(&fx, "wendy").locked, "{point}");
+    }
+}
+
+/// An accepted set that a changed question outdated is replaced as any other
+/// is, at once: what newer answers leave open waits.
+#[test]
+fn newer_answers_replace_outdated_accepted_ones_at_once() {
+    let mut fx = standing_as(AnswerStatus::Accepted);
+    edit(&mut fx, "Which colour?", "Which paint?");
+    answer(&mut fx, "wendy", &[("D-01", "Red"), ("D-02", "")]);
+    try_send(&mut fx, "wendy", true).unwrap();
+    let sets = fx.store.answer_sets("JD-1").unwrap();
+    assert_eq!(
+        (sets[0].status, sets[0].newer),
+        (AnswerStatus::Outdated, Some(2))
+    );
+    assert_eq!(waiting(&fx), ["D-02", "item/S-1"]);
+}
+
+#[test]
+fn a_question_that_becomes_needed_reopens_the_form_and_nothing_else() {
+    let mut fx = standing_as(AnswerStatus::Accepted);
+    assert!(form(&fx, "wendy").locked);
+    assert_eq!(waiting(&fx), ["item/S-1"]);
+    edit(&mut fx, "ua:D-04 yesno", "ua:D-04 yesno required");
+    assert_eq!(status(&fx, "JD-1-1"), AnswerStatus::Accepted);
+    assert_eq!(waiting(&fx), ["D-04", "item/S-1"]);
+    let open = form(&fx, "wendy");
+    assert!(!open.locked);
+    assert_eq!(fixed(&open), [("D-02", "JD-1-1")]);
+    // Optional again, or taken out, it asks nothing more.
+    edit(&mut fx, "ua:D-04 yesno required", "ua:D-04 yesno");
+    assert!(form(&fx, "wendy").locked);
+
+    // A question that changed and changed back is the one they answered.
+    edit(&mut fx, "Which colour?", "Which paint?");
+    submit(&mut fx, "wendy");
+    edit(&mut fx, "Which paint?", "Which colour?");
+    assert_eq!(status(&fx, "JD-1-1"), AnswerStatus::Accepted);
+    assert_eq!(status(&fx, "JD-1-2"), AnswerStatus::Outdated);
+    let form = form(&fx, "wendy");
+    assert!(form.locked);
+    assert_eq!(
+        (form.base, form.status),
+        (1, Some(AnswerStatus::Accepted)),
+        "the answers that stand are shown"
+    );
+}
+
+#[test]
+fn accepted_feedback_that_only_comments_stays_until_the_answers_are_accepted() {
+    let mut fx = asking();
+    let page = page(&fx, None);
+    save_on(
+        &mut fx,
+        "wendy",
+        page,
+        &[change("D-02", None, "Which count?")],
+    )
+    .unwrap();
+    try_send(&mut fx, "wendy", true).unwrap();
+    accept(&mut fx, "JD-1-1").unwrap();
+    let open = form(&fx, "wendy");
+    assert!(!open.locked);
+    assert_eq!((open.accepted, fixed(&open)), (Some(1), vec![]));
+    submit(&mut fx, "wendy");
+    assert_eq!(
+        stands(&fx),
+        [(1, AnswerStatus::Accepted), (2, AnswerStatus::Submitted)]
+    );
+    // Another person's answers are their own.
+    submit(&mut fx, "carl");
+    accept(&mut fx, "JD-1-3").unwrap();
+    assert_eq!(status(&fx, "JD-1-1"), AnswerStatus::Accepted);
+    assert_eq!(status(&fx, "JD-1-2"), AnswerStatus::Submitted);
+}
+
+#[test]
+fn an_accept_or_a_return_keeps_what_is_not_sent() {
+    for respond_with in [AnswersResponse::Accept, AnswersResponse::Return("Which?")] {
+        let mut fx = asking();
+        answer(&mut fx, "wendy", &[("D-01", "Red")]);
+        try_send(&mut fx, "wendy", true).unwrap();
+        answer(&mut fx, "wendy", &[("D-01", "Green"), ("D-02", "There")]);
+        respond(&mut fx, "JD-1-1", respond_with).unwrap();
+        assert_eq!(state(&fx).2, 2, "{respond_with:?}");
+        if respond_with == AnswersResponse::Accept {
+            // The accepted answer stands; the other one can be sent.
+            let open = form(&fx, "wendy");
+            assert_eq!(shown(&open, "D-01").answer, "Red");
+            assert_eq!(shown(&open, "D-02").answer, "There");
+            // A changed question brings back what was not sent either.
+            edit(&mut fx, "Red,Green", "Red,Green,Pink");
+        } else {
+            revoke(&mut fx, "wendy", "JD-1-1").unwrap();
+        }
+        let open = form(&fx, "wendy");
+        assert_eq!(shown(&open, "D-01").answer, "Green", "{respond_with:?}");
+        assert_eq!(shown(&open, "D-02").answer, "There", "{respond_with:?}");
+    }
 }
 
 #[test]

@@ -172,12 +172,14 @@ The server sends what the person checked. If a question or an answer changed sin
 | `submitted` | Sent as answers | An agent accepts or returns it, or the person revokes it |
 | `feedback` | Sent as feedback | The same, or newer answers from the same person replace it |
 | `returned` | An agent asked something about it | The same as `submitted`; an agent can return it again with another question |
-| `accepted` | An agent works with it | Nothing, until a question changes |
-| `outdated` | A question changed or was added since, or the same person sent newer answers | The person answers again |
+| `accepted` | An agent works with it | The person answers what it left open, if anything needed is. Its answers stay until a question changes |
+| `outdated` | A question changed or was added since, or newer answers of the same person took its place | The person answers again |
 | `revoked` | The person took it back | The person answers again |
 
 - **Only an agent accepts or returns**, with an API key that may write to the project. **Only the person who sent a set revokes it.** Each is one commit. When both come at the same moment, one succeeds and the other is refused with `conflict`.
 - **Outdated is worked out, not stored.** A question is the same while its kind, its choices and its words are the same. Line breaks do not count. A link counts as the document or the file it leads to, so renaming that changes nothing. A new `default` or `required` does not make another question. A question taken out of the document outdates nothing.
+- **Answers that were left open are answered later.** When an agent accepts feedback and a needed question in it has no answer of the person's, the person can still answer the questions without one, optional ones too. The accepted answers stay as they are: a change to one is refused with `conflict`. The rest goes as a second set. It holds the accepted answers as well, and each names the comment in which it was accepted (`accepted_in`). The first set stays `accepted` until an agent accepts the second one, which then takes its place. If the person revokes the second set before that, the first one counts again.
+- An accept or a return deletes nothing that the person has not sent yet.
 - A set follows its file when that is renamed. When the file is archived or moves to another document, the set stays as it was.
 
 **When a question changes**, the person's next form opens with their last answers:
@@ -190,7 +192,7 @@ The server sends what the person checked. If a question or an answer changed sin
 | Changed, and takes another kind of answer | Nothing filled in, with their old answer beside it |
 | Is new | The suggestion, or nothing |
 
-**What waits.** A question waits for an answer until a set that counts answers it: one that is not revoked, not removed and not replaced by the same person's newer one, and in which the question is unchanged. Feedback answers what it left out only when the question was not needed.
+**What waits.** A question waits for an answer until a set that counts answers it: one that is not revoked, not removed and not replaced by the same person's newer one, and in which the question is unchanged. Feedback answers what it left out only when the question was not needed, and so do accepted answers. A second set, sent after an accepted one, counts as soon as it is sent.
 
 **The comment's file** holds the answers in its front matter, beside the text that people read:
 
@@ -200,7 +202,7 @@ The server sends what the person checked. If a question or an answer changed sin
 | `answered_revision` | The document's revision then |
 | `answered_as` | `answers` or `feedback` |
 | `answered_role` | The person's role on the project then |
-| `answers` | A list with an entry for each question: `id`, `question` (its text), `kind`, `choices`, `links` (what its links led to), `required`, `suggestion`, `answer`, `confirmed` (false for a suggestion or an old answer that the person left as it was), `comment`, and `previous` (their answer from before the question changed, not looked at yet) |
+| `answers` | A list with an entry for each question: `id`, `question` (its text), `kind`, `choices`, `links` (what its links led to), `required`, `suggestion`, `answer`, `confirmed` (false for a suggestion or an old answer that the person left as it was), `comment`, `previous` (their answer from before the question changed, not looked at yet), and `accepted_in` (the comment of the earlier set in which an agent accepted this answer) |
 | `accepted_at`, `accepted_by`, `accepted_by_key` | When it was accepted, by the key with which name and ID |
 | `returned_at`, `returned_by`, `returned_by_key`, `returned_question` | The same for the last return, and what the agent asked |
 | `revoked_at`, `revoked_by` | When it was revoked, and by whom |

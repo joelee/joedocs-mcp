@@ -174,6 +174,10 @@ pub struct AnsweredQuestionOut {
     /// Whether the person gave this answer to this question. False: `from`
     /// says what it is, or they left the question open.
     pub confirmed: bool,
+    /// The comment of the person's earlier answers, such as `JD-42-3`, in
+    /// which you or another agent accepted this one already: it is not new.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accepted_in: Option<String>,
     /// Whether the file asks something else under this ID now.
     pub changed: bool,
 }
@@ -212,6 +216,7 @@ impl AnswersOut {
                 .map(|said| AnsweredQuestionOut {
                     changed: changed.contains(&said.id),
                     from: FromOut::of(&said),
+                    accepted_in: said.accepted_in,
                     id: said.id,
                     question: said.asked.text,
                     answer: said.answer,

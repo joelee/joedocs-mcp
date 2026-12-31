@@ -96,6 +96,11 @@ pub struct SentAnswer {
     /// look at it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<Given>,
+    /// The comment (`JD-5-2`) of the earlier set in which an agent accepted
+    /// this answer: the person finished that set with this one, and could
+    /// not change it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_in: Option<String>,
 }
 
 /// A question a live file asks now.

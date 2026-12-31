@@ -212,7 +212,8 @@ struct FormOut<'a> {
     base: u64,
     /// Where those stand.
     status: Option<&'static str>,
-    /// Whether they are sent, and can only be read.
+    /// Whether they are sent, or accepted with nothing needed left open,
+    /// and can only be read.
     locked: bool,
     /// Changes with anything the form shows. Sending sends it back (D-14).
     state: &'a str,
@@ -227,7 +228,7 @@ struct FormOut<'a> {
 
 impl<'a> FormOut<'a> {
     fn of(form: &'a AnswerForm, parts: String) -> Self {
-        let locked = form.is_locked();
+        let locked = form.locked;
         Self {
             document_id: &form.document_id,
             file: form.file.as_deref(),
@@ -268,6 +269,10 @@ struct QuestionOut<'a> {
     comment: &'a str,
     /// Whether it must be answered before the answers are submitted.
     needed: bool,
+    /// The comment in which an agent accepted the answer, for one that
+    /// stays as it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accepted_in: Option<&'a str>,
     /// The person's answer from before the question changed, which they
     /// have not looked at since.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -276,7 +281,9 @@ struct QuestionOut<'a> {
 
 impl<'a> QuestionOut<'a> {
     fn of(asked: &'a FormQuestion) -> Self {
-        let FormQuestion { question, shown } = asked;
+        let FormQuestion {
+            question, shown, ..
+        } = asked;
         Self {
             id: &question.id,
             text: &question.text,
@@ -289,6 +296,7 @@ impl<'a> QuestionOut<'a> {
             other: shown.other,
             comment: &shown.comment,
             needed: asked.is_needed(),
+            accepted_in: asked.accepted_in(),
             earlier: shown.earlier.as_ref().map(EarlierOut::of),
         }
     }

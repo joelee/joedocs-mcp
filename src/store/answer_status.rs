@@ -48,11 +48,10 @@ impl AnswerStatus {
         }
     }
 
-    /// Whether the person's form is closed while their last set stands so:
-    /// they revoke it first, or wait until a question changes.
-    #[must_use]
-    pub fn locks(self) -> bool {
-        matches!(self, Self::Submitted | Self::Returned | Self::Accepted)
+    /// Whether a set that stands so was sent and is still the person's: it
+    /// is neither accepted nor over.
+    pub(super) fn is_pending(self) -> bool {
+        matches!(self, Self::Submitted | Self::Feedback | Self::Returned)
     }
 }
 
@@ -183,6 +182,9 @@ pub struct FormQuestion {
     pub question: QuestionRow,
     /// What the form shows for it.
     pub shown: ShownAnswer,
+    /// The person's answer that an agent accepted, which stands until a
+    /// question changes.
+    pub accepted: Option<SentAnswer>,
 }
 
 impl FormQuestion {
@@ -200,7 +202,27 @@ impl FormQuestion {
                 .unwrap_or_default(),
             earlier: None,
         };
-        Self { question, shown }
+        Self {
+            question,
+            shown,
+            accepted: said.filter(|said| said.accepted_in.is_some()).cloned(),
+        }
+    }
+
+    /// `question` with the answer `said` that an agent accepted, which a
+    /// set sent now holds as it is.
+    fn as_accepted(question: QuestionRow, said: &SentAnswer) -> Self {
+        Self {
+            accepted: Some(said.clone()),
+            ..Self::as_sent(question, Some(said))
+        }
+    }
+
+    /// The comment in which its answer was accepted, for one that the
+    /// person cannot change.
+    #[must_use]
+    pub fn accepted_in(&self) -> Option<&str> {
+        self.accepted.as_ref()?.accepted_in.as_deref()
     }
 
     /// Whether it must be answered before the answers can be submitted.
@@ -219,6 +241,9 @@ impl FormQuestion {
 
     /// What a set sent now says to it.
     pub(super) fn to_send(&self, links: Vec<String>) -> SentAnswer {
+        if let Some(said) = &self.accepted {
+            return said.clone();
+        }
         let shown = &self.shown;
         let filled = |text: &str| (!text.trim().is_empty()).then(|| text.to_owned());
         SentAnswer {
@@ -234,6 +259,7 @@ impl FormQuestion {
             confirmed: shown.from == AnswerFrom::Own,
             comment: filled(&shown.comment),
             previous: shown.earlier.as_ref().map(|earlier| earlier.given.clone()),
+            accepted_in: None,
         }
     }
 }
@@ -469,6 +495,12 @@ impl<'a> DocumentAnswers<'a> {
             .collect()
     }
 
+    /// The set of comment `number`.
+    pub(super) fn set(&self, number: u64) -> Option<&AnswerSet> {
+        let mut sets = self.sets.iter().map(|(set, _)| set);
+        sets.find(|set| set.number == number)
+    }
+
     /// Where the set of comment `number` stands; `None` for no such set, or
     /// a removed one.
     pub(super) fn standing_of(&self, number: u64) -> Result<Option<StandingSet>, Error> {
@@ -479,17 +511,26 @@ impl<'a> DocumentAnswers<'a> {
             .transpose()
     }
 
-    /// The newest set after `set`, removed or not, of the same person for
-    /// the same file.
-    fn newer(&self, set: &AnswerSet, key: Option<FileKey>) -> Option<u64> {
-        let newest = self.last_of(set.user.as_deref()?, key?)?;
+    /// The newest set after `set` that takes its place, removed or not, of
+    /// the same person for the same file: only an accepted one, when `set`
+    /// `stays` until then.
+    fn newer(&self, set: &AnswerSet, key: Option<FileKey>, stays: bool) -> Option<u64> {
+        let newest = self.last_of(set.user.as_deref()?, key?, |newer| {
+            !stays || newer.row.accepted.is_some()
+        })?;
         (newest.number > set.number).then_some(newest.number)
     }
 
-    /// The last set `user` sent for the file `key`, removed or not.
-    fn last_of(&self, user: &str, key: FileKey) -> Option<&AnswerSet> {
+    /// The last set `user` sent for the file `key`, removed or not, of those
+    /// that `counts` takes.
+    fn last_of(
+        &self,
+        user: &str,
+        key: FileKey,
+        counts: impl Fn(&AnswerSet) -> bool,
+    ) -> Option<&AnswerSet> {
         let mut sets = self.sets.iter().rev();
-        sets.find(|(set, of)| set.user.as_deref() == Some(user) && *of == Some(key))
+        sets.find(|(set, of)| set.user.as_deref() == Some(user) && *of == Some(key) && counts(set))
             .map(|(set, _)| set)
     }
 
@@ -510,7 +551,10 @@ impl<'a> DocumentAnswers<'a> {
                 changed.push(question.id.clone());
             }
         }
-        let newer = self.newer(set, key);
+        // An accepted set keeps its place while its questions are the same,
+        // until a newer one is accepted (JD-179 AMD01-D-02).
+        let stays = row.accepted.is_some() && changed.is_empty();
+        let newer = self.newer(set, key, stays);
         let status = if row.revoked.is_some() {
             AnswerStatus::Revoked
         } else if newer.is_some() || !changed.is_empty() {
@@ -539,7 +583,7 @@ impl<'a> DocumentAnswers<'a> {
         set: &'s AnswerSet,
         question: &QuestionRow,
     ) -> Result<Option<&'s SentAnswer>, Error> {
-        let Some(said) = set.row.answers.iter().find(|said| said.id == question.id) else {
+        let Some(said) = said_in(set, &question.id) else {
             return Ok(None);
         };
         Ok(self.asks_the_same(&said.asked, question)?.then_some(said))
@@ -551,22 +595,31 @@ impl<'a> DocumentAnswers<'a> {
         if self.questions.is_empty() {
             return Ok(waiting);
         }
-        let counts: Vec<&(AnswerSet, Option<FileKey>)> = self
-            .sets
-            .iter()
-            .filter(|(set, key)| {
-                !set.removed && set.row.revoked.is_none() && self.newer(set, *key).is_none()
-            })
-            .collect();
+        let mut counts: Vec<(StandingSet, Option<FileKey>)> = Vec::new();
+        for (set, key) in &self.sets {
+            let row = &set.row;
+            let stays = row.accepted.is_some();
+            if set.removed || row.revoked.is_some() || self.newer(set, *key, stays).is_some() {
+                continue;
+            }
+            let stands = self.stands(set, *key)?;
+            if stands.newer.is_none() {
+                counts.push((stands, *key));
+            }
+        }
         for question in &self.questions {
             let key = self.key_now(question.file.as_deref());
             let (mut answered, mut left_open) = (false, false);
-            for (set, _) in counts.iter().filter(|(_, of)| of.is_some() && *of == key) {
+            for (StandingSet { set, .. }, _) in
+                counts.iter().filter(|(_, of)| of.is_some() && *of == key)
+            {
                 let Some(said) = self.said_to(set, question)? else {
                     continue;
                 };
-                let open = said.answer.is_none() || !said.confirmed;
-                if set.row.feedback && question.required && open {
+                // What accepted answers leave open, their person can still
+                // answer, so it waits for them.
+                let may_wait = set.row.feedback || set.row.accepted.is_some();
+                if may_wait && question.required && !is_answer(said) {
                     left_open = true;
                 } else {
                     answered = true;
@@ -580,17 +633,40 @@ impl<'a> DocumentAnswers<'a> {
                 });
             }
         }
-        for (set, key) in counts {
-            if self.stands(set, *key)?.status == AnswerStatus::Returned {
-                waiting.returned.push(set.number);
-            }
-        }
+        let returned = counts
+            .iter()
+            .filter(|(set, _)| set.status == AnswerStatus::Returned);
+        waiting.returned = returned.map(|(set, _)| set.set.number).collect();
         Ok(waiting)
     }
 
     /// The last set `user` sent for the file at `file` now.
     pub(super) fn last_set(&self, user: &str, file: Option<&str>) -> Option<&AnswerSet> {
-        self.last_of(user, self.key_now(file)?)
+        self.last_of(user, self.key_now(file)?, |_| true)
+    }
+
+    /// The set of `user` for the file at `file` now that an agent accepted
+    /// and that still stands.
+    pub(super) fn accepted_set(
+        &self,
+        user: &str,
+        file: Option<&str>,
+    ) -> Result<Option<&AnswerSet>, Error> {
+        let key = self.key_now(file);
+        let Some(set) = key.and_then(|key| {
+            self.last_of(user, key, |set| set.row.accepted.is_some() && !set.removed)
+        }) else {
+            return Ok(None);
+        };
+        let stands = self.stands(set, key)?.status == AnswerStatus::Accepted;
+        Ok(stands.then_some(set))
+    }
+
+    /// Whether `set`, which stands, leaves a needed question of the file at
+    /// `file` without an answer.
+    pub(super) fn leaves_open(&self, file: Option<&str>, set: &AnswerSet) -> bool {
+        self.questions_in(file)
+            .any(|question| question.required && !said_in(set, &question.id).is_some_and(is_answer))
     }
 
     /// Which of `rows` are for the file at `file` now.
@@ -601,21 +677,26 @@ impl<'a> DocumentAnswers<'a> {
             .collect()
     }
 
-    /// What the form of the file at `file` shows for each question: what
-    /// the person has not sent yet (`unsent`) over their last set, `last`.
+    /// What the form of the file at `file` shows for each question: the
+    /// answers of `accepted`, the set of theirs that an agent accepted, as
+    /// they are; for the others, what the person has not sent yet
+    /// (`unsent`) over their last set, `last`.
     pub(super) fn shown(
         &self,
         file: Option<&str>,
-        last: Option<&AnswerSet>,
+        (last, accepted): (Option<&AnswerSet>, Option<&AnswerSet>),
         unsent: &[UnsentRow],
     ) -> Result<Vec<FormQuestion>, Error> {
         self.questions_in(file)
             .map(|question| {
+                if let Some(said) = accepted.and_then(|set| self.accepted_answer(set, question)) {
+                    return Ok(FormQuestion::as_accepted(question.clone(), &said));
+                }
                 let new = unsent.iter().find(|row| row.question == question.id);
-                let sent = last.and_then(|set| {
-                    let said = set.row.answers.iter().find(|said| said.id == question.id)?;
-                    Some((said, set.row.revision))
-                });
+                let sent = [last, accepted]
+                    .into_iter()
+                    .flatten()
+                    .find_map(|set| Some((said_in(set, &question.id)?, set.row.revision)));
                 let given = new
                     .and_then(|row| row.given.clone())
                     .or_else(|| sent.and_then(|(said, revision)| given_in(said, revision)));
@@ -625,9 +706,21 @@ impl<'a> DocumentAnswers<'a> {
                 Ok(FormQuestion {
                     question: question.clone(),
                     shown: self.shows(question, given, comment.unwrap_or_default())?,
+                    accepted: None,
                 })
             })
             .collect()
+    }
+
+    /// What the accepted `set` answers to `question`, naming the comment it
+    /// was accepted in first.
+    fn accepted_answer(&self, set: &AnswerSet, question: &QuestionRow) -> Option<SentAnswer> {
+        let mut said = said_in(set, &question.id)
+            .filter(|said| is_answer(said))?
+            .clone();
+        said.accepted_in
+            .get_or_insert_with(|| format!("{}-{}", self.row.id, set.number));
+        Some(said)
     }
 
     /// What a form shows for `question`, whose last answer is `given` (the
@@ -694,6 +787,17 @@ impl<'a> DocumentAnswers<'a> {
         }
         gone
     }
+}
+
+/// What `set` says to the question `id`.
+fn said_in<'s>(set: &'s AnswerSet, id: &str) -> Option<&'s SentAnswer> {
+    set.row.answers.iter().find(|said| said.id == id)
+}
+
+/// Whether `said` holds an answer of the person's own, to the question as it
+/// was asked.
+fn is_answer(said: &SentAnswer) -> bool {
+    said.confirmed && said.answer.is_some()
 }
 
 /// The answer the person gave in `said`, of a set sent at `revision`, and

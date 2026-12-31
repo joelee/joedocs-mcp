@@ -267,6 +267,33 @@ async fn list_comments_says_where_each_answer_comes_from() {
     server.stop().await.unwrap();
 }
 
+/// An agent that accepted feedback gets the rest later, and is told which
+/// answers it has accepted already (JD-179 AMD01-02).
+#[tokio::test]
+async fn answers_that_finish_accepted_feedback_say_what_was_accepted_before() {
+    let (server, client) = asking().await.unwrap();
+    send(&server, "joe", None, &[("D-01", "Red", "")], true).unwrap();
+    respond(&client, "JD-1-1", "accept").await.unwrap();
+    send(&server, "joe", None, &[("D-02", "There", "")], false).unwrap();
+
+    let first = answers(&client, 1).await.unwrap();
+    assert_eq!(first["status"], "accepted");
+    assert_eq!(first["replaced_by"], Value::Null);
+    let second = answers(&client, 2).await.unwrap();
+    assert_eq!(second["status"], "submitted");
+    assert_eq!(second["questions"][0]["answer"], "Red");
+    assert_eq!(second["questions"][0]["accepted_in"], "JD-1-1");
+    assert_eq!(second["questions"][1]["answer"], "There");
+    assert_eq!(second["questions"][1].get("accepted_in"), None);
+
+    respond(&client, "JD-1-2", "accept").await.unwrap();
+    let first = answers(&client, 1).await.unwrap();
+    assert_eq!(first["status"], "outdated");
+    assert_eq!(first["replaced_by"], "JD-1-2");
+    client.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
 #[tokio::test]
 async fn a_comment_that_looks_like_answers_has_none() {
     let (server, client) = asking().await.unwrap();

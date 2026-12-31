@@ -526,20 +526,42 @@ async fn submitting_needs_what_is_needed_and_feedback_does_not() -> TestResult<(
 }
 
 #[tokio::test]
-async fn accepted_feedback_asks_nothing_more_of_the_person() -> TestResult<()> {
+async fn what_accepted_feedback_left_open_is_answered_later() -> TestResult<()> {
     let (server, alice, _) = start_with_two_users_on(asking).await?;
     let alice = Browser::of(&server, "alice", &alice).await?;
     alice.save(&[("D-1", Some("Red"), "", 0)]).await?;
     let sent = json_of(&alice.send(FEEDBACK).await?)?;
-    // Feedback can be followed by the rest of the answers.
     assert_eq!(sent["form"]["locked"], false);
     assert_eq!(sent["form"]["open"], json!(["D-2"]));
     beside(&server)?.respond_to_answers(&agent(), "JD-1-1", AnswersResponse::Accept)?;
     let form = alice.form().await?;
     assert_eq!(form["status"], "accepted");
-    assert_eq!(form["locked"], true);
+    assert_eq!(form["locked"], false);
+    assert_eq!(form["open"], json!(["D-2"]));
+    assert_eq!(shown(&form, "D-1")["accepted_in"], "JD-1-1");
+    assert_eq!(shown(&form, "D-2").get("accepted_in"), None);
+
+    // The accepted answer stays, also for a request that no page sends.
+    let changed = alice.save(&[("D-1", Some("Green"), "", 0)]).await?;
+    let (status, code, message) = refusal(&changed)?;
+    assert_eq!((status, code.as_str()), (409, "conflict"));
+    assert!(
+        message.contains("your answer to D-1 in JD-1-1 is accepted"),
+        "{message}"
+    );
+
+    alice.save(&[("D-2", Some("no"), "", 0)]).await?;
+    let sent = json_of(&alice.send(SUBMIT).await?)?;
+    assert_eq!(sent["comment_id"], "JD-1-2");
+    assert_eq!(sent["form"]["status"], "submitted");
+    assert_eq!(sent["form"]["locked"], true);
+    beside(&server)?.respond_to_answers(&agent(), "JD-1-2", AnswersResponse::Accept)?;
+    let form = alice.form().await?;
+    assert_eq!(
+        (&form["status"], &form["locked"]),
+        (&json!("accepted"), &json!(true))
+    );
     assert_eq!(form["open"], json!([]));
-    assert_eq!(shown(&form, "D-2")["needed"], true);
     server.stop().await
 }
 

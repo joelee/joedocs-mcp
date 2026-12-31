@@ -163,7 +163,7 @@ impl<'a> Standing<'a> {
         form: &AnswerForm,
         resolver: &StoreResolver<'_>,
     ) -> Result<Answering, WebError> {
-        let locked = form.is_locked();
+        let locked = form.locked;
         let accepted = form.status == Some(AnswerStatus::Accepted);
         let total = form.questions.len();
         let mut questions = Vec::with_capacity(total);
@@ -810,7 +810,9 @@ impl<'a> QuestionView<'a> {
         locked: bool,
         rendered: markdown::Rendered,
     ) -> Self {
-        let FormQuestion { question, shown } = asked;
+        let FormQuestion {
+            question, shown, ..
+        } = asked;
         let answer = shown.answer.as_str();
         let empty = answer.trim().is_empty();
         let words = markdown::plain(&question.text);
