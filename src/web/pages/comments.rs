@@ -85,7 +85,8 @@ pub(crate) struct Shown {
     /// The request for approval it answered with feedback, and the file
     /// that asked when it is not the main one (JD-173 REQ-03).
     pub(crate) answered: Option<(String, Option<String>)>,
-    /// The body rendered as documents are; empty for a removed comment.
+    /// The body rendered as documents are; empty for a removed comment, and
+    /// for one that holds answers, which its card shows.
     pub(crate) html: String,
     pub(crate) removed: Option<Removed>,
     /// Whether the signed-in user wrote it, and so may edit it.
@@ -218,16 +219,20 @@ pub(crate) fn list(
         .collect();
     let live = page.comments.len() - removed.len();
     let mut texts = removed_texts(store, &document.id, &removed);
-    let mut cards = cards(store, &document.id, &names)?;
     let mut needs_pele = false;
     let mut highlight = None;
     let resolver = StoreResolver::of(store, &document, &session.view);
+    let mut cards = cards(store, &document.id, &names, &|markdown| {
+        render_body(store, state, markdown, &resolver).html
+    })?;
     let comments = page
         .comments
         .into_iter()
         .map(|comment| {
             let row = &comment.row;
+            let card = cards.remove(&row.number);
             let (html, gone) = match &comment.content {
+                Some(_) if card.is_some() => (String::new(), None),
                 Some(text) => {
                     let rendered = render_body(store, state, text, &resolver);
                     needs_pele |= rendered.needs_pele;
@@ -245,14 +250,7 @@ pub(crate) fn list(
                 client: row.client.clone(),
                 created: row.created_at.clone(),
                 edited: row.edited_at.clone().zip(row.edited_by.clone()),
-                reply: row
-                    .reply_to
-                    .zip(comment.reply_to.clone())
-                    .map(|(number, id)| ReplyLink {
-                        id,
-                        number,
-                        removed: removed.contains(&number),
-                    }),
+                reply: reply_link(row.reply_to, comment.reply_to.clone(), &removed),
                 resolved: comment.resolved_attention,
                 answered: comment
                     .answered_request
@@ -260,7 +258,7 @@ pub(crate) fn list(
                 html,
                 removed: gone,
                 mine: gone_or_mine(row, user),
-                card: cards.remove(&row.number),
+                card,
                 id: comment.id,
             }
         })
@@ -301,6 +299,15 @@ pub(crate) fn list(
         with_pele_policy(response, state)
     } else {
         response
+    })
+}
+
+/// The link to comment `number`, named `id`, that a comment replies to.
+fn reply_link(number: Option<u64>, id: Option<String>, removed: &[u64]) -> Option<ReplyLink> {
+    number.zip(id).map(|(number, id)| ReplyLink {
+        id,
+        number,
+        removed: removed.contains(&number),
     })
 }
 

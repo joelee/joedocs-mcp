@@ -88,6 +88,8 @@ pub struct StandingSet {
     pub file: AnsweredFile,
     /// The questions of that file that changed since, or are new.
     pub changed: Vec<String>,
+    /// The questions that file asks now.
+    pub asked: Vec<String>,
     /// The number of the set the same person sent since.
     pub newer: Option<u64>,
 }
@@ -600,6 +602,7 @@ impl<'a> DocumentAnswers<'a> {
         let row = &set.row;
         let file = self.place(row.file.as_deref(), row.revision);
         let mut changed = Vec::new();
+        let mut asked = Vec::new();
         let asked_in = match &file {
             AnsweredFile::Main => Some(None),
             AnsweredFile::File(path) => Some(Some(path.as_str())),
@@ -609,6 +612,7 @@ impl<'a> DocumentAnswers<'a> {
             .into_iter()
             .flat_map(|file| self.questions_in(file))
         {
+            asked.push(question.id.clone());
             if self.said_to(set, question)?.is_none() {
                 changed.push(question.id.clone());
             }
@@ -635,6 +639,7 @@ impl<'a> DocumentAnswers<'a> {
             status,
             file,
             changed,
+            asked,
             newer,
         })
     }

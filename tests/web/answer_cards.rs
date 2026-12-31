@@ -1,11 +1,13 @@
 //! Sets of answers on the Comments tab (JD-179 STEP-11): where each stands
 //! in words, whose buttons it has, and the accepted ones at the top.
 
-use joedocs::store::{AnswersResponse, NewComment};
+use joedocs::document::front_matter::Fields;
+use joedocs::store::{AnswersResponse, CommentsRequest, NewComment, NewFile};
 
 use super::answering::{element, opening, page_of, repeated_ids, words};
 use super::answers::{
-    ASKED, Browser, FEEDBACK, REVOKE, SECRET, SUBMIT, agent, asking, rewrite, server_with_people,
+    ASKED, Browser, FEEDBACK, FORM, REVOKE, SECRET, SUBMIT, agent, answers, asking, json_of,
+    rewrite, server_with_people,
 };
 use super::*;
 
@@ -189,6 +191,144 @@ async fn accepted_answers_stand_at_the_top_until_a_question_changes() -> TestRes
         .map(|n| html.find(&format!("id=\"c{n}\"")))
         .collect();
     assert!(order.is_sorted() && order[0].is_some(), "{order:?}");
+    server.stop().await
+}
+
+/// An answer and a comment with all that Markdown and Obsidian would read.
+const TYPED: &str = "Use %%draft%% only, see [[Other]], ((JD-1)) and JD-1-1.\n\n- **one** <b>two</b> <!-- three -->\n- `four` $five$ #six ~~seven~~ ==eight==\n\n      1. nine_ten_\n> eleven & &amp; twelve ^end\n# Thirteen | fourteen \\ fifteen";
+
+/// What the person wrote in comment `number`, as a browser shows it.
+fn texts(html: &str, number: u64) -> Vec<String> {
+    let parts = card(html, number).split("<span class=\"ua-text\">").skip(1);
+    let text = parts.filter_map(|part| part.split_once("</span>"));
+    text.map(|(text, _)| {
+        text.replace("&#60;", "<")
+            .replace("&#62;", ">")
+            .replace("&#38;", "&")
+    })
+    .collect()
+}
+
+/// JD-179 AMD01-AC-08: the tab shows answers and comments as they were
+/// typed, and so does a reader of the comment's own text.
+#[tokio::test]
+async fn answers_read_as_they_were_typed() -> TestResult<()> {
+    let (server, passwords) = server_with_people().await?;
+    let carl = Browser::of(&server, "carl", &passwords[2]).await?;
+    carl.save(&[("D-2", Some("yes"), TYPED, 0), ("D-5", Some(TYPED), "", 0)])
+        .await?;
+    carl.send(SUBMIT).await?;
+    let shown = ["Green", "Yes", TYPED, "30", TYPED];
+    let html = page_of(&carl, TAB).await?;
+    assert_eq!(html_problems(&html), Vec::<String>::new());
+    let on_one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let typed = on_one_line(TYPED);
+    let read = words(element(card(&html, 1), "comment-body"));
+    assert_eq!(read.matches(&typed).count(), 2, "{read}");
+    assert_eq!(texts(&html, 1), shown);
+
+    respond(&server, "JD-1-1", AnswersResponse::Accept)?;
+    let html = page_of(&carl, TAB).await?;
+    let pins = element(&html, "class=\"ua-pins\"");
+    assert_eq!(texts(pins, 1), shown, "pinned");
+
+    let comments = beside(&server)?.list_comments(&CommentsRequest {
+        document_id: "JD-1",
+        since: 0,
+        start: 1,
+        limit: 1,
+    })?;
+    let text = comments.comments[0].content.clone().unwrap_or_default();
+    for read in ["%%", "[[", "((", "==", "~~", "**one"] {
+        assert!(!text.contains(read), "{read} in {text}");
+    }
+    // `JoeDocs` reads these of Obsidian's even when each sign is escaped.
+    let read_all_the_same = |text: &str| {
+        let text = text.replace("\\%", "%").replace("\\=", "=");
+        let text = text.replace("\\(", "(").replace("((JD-1))", "");
+        text.replace("%%", "").replace("==", "")
+    };
+    let text = read_all_the_same(&text);
+    let fields = [
+        ("content", text.as_str()),
+        ("project", "joedocs"),
+        ("document", "JD-1"),
+    ];
+    let preview = carl.post("/admin/preview", &fields).await?;
+    assert_eq!(preview.status, 200, "{}", preview.body);
+    let read = words(&preview.body);
+    let typed = on_one_line(&read_all_the_same(TYPED));
+    assert_eq!(read.matches(&typed).count(), 2, "{read}\n{typed}");
+    server.stop().await
+}
+
+/// JD-179 AMD01-AC-09: a question's link leads to it wherever its file is
+/// now, and never to another file's.
+#[tokio::test]
+async fn a_question_is_linked_where_it_is_asked_now() -> TestResult<()> {
+    let (server, alice, _) = start_with_two_users_on(asking).await?;
+    let alice = Browser::of(&server, "alice", &alice).await?;
+    let given = answers(&[("D-1", Some("yes"), "", 0)]);
+    let save = [
+        ("file", "item"),
+        ("revision", "2"),
+        ("base", "0"),
+        ("answers", &given),
+    ];
+    let form = json_of(&alice.post(FORM, &save).await?)?;
+    let state = form["state"].as_str().ok_or("no state")?;
+    let send = [("file", "item"), ("revision", "2"), ("state", state)];
+    let reply = alice.post(SUBMIT, &send).await?;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let links = async || -> TestResult<(Option<String>, String)> {
+        let html = page_of(&alice, TAB).await?;
+        let body = element(card(&html, 1), "comment-body");
+        let mut links = body.split("href=\"").skip(1);
+        let link = links.find_map(|rest| rest.split('"').next().filter(|to| to.contains("#q-")));
+        Ok((
+            link.map(str::to_owned),
+            words(body).replace("JD-1 ,", "JD-1,"),
+        ))
+    };
+    let at = |file: &str| Some(format!("/admin/documents/JD-1?file={file}#q-D-1"));
+    let asks = "revision 2: 1 answered. D-1 Is this item done? Answer: Yes";
+    let says = |name: &str| format!("Answers to the questions of {name} of JD-1, {asks}");
+    assert_eq!(links().await?, (at("item"), says("item")));
+
+    let mut store = beside(&server)?;
+    store.rename_file(&agent(), "JD-1", "item", "done/first", None)?;
+    assert_eq!(links().await?, (at("done%2Ffirst"), says("done/first")));
+    store.create_file(
+        &agent(),
+        &NewFile {
+            document_id: "JD-1".into(),
+            file: "item".into(),
+            content: "Is this another? <!-- ua:D-1 yesno -->\n".into(),
+            ..NewFile::default()
+        },
+    )?;
+    assert_eq!(links().await?.0, at("done%2Ffirst"), "another file there");
+
+    let gone = |name: &str| says(name).replace("D-1 Is", "D-1 (no longer asked) Is");
+    let put = |store: &mut Store, content: &str| -> TestResult<()> {
+        let expected_revision = Some(store.document_info("JD-1")?.revision);
+        store.update_file(
+            &agent(),
+            "JD-1",
+            "done/first",
+            content,
+            &Fields::new(),
+            expected_revision,
+            None,
+        )?;
+        Ok(())
+    };
+    put(&mut store, "Nothing to ask.\n")?;
+    assert_eq!(links().await?, (None, gone("done/first")));
+    put(&mut store, "Is it done now? <!-- ua:D-1 yesno -->\n")?;
+    assert_eq!(links().await?, (at("done%2Ffirst"), says("done/first")));
+    store.archive_file(&agent(), "JD-1", "done/first", None, None)?;
+    assert_eq!(links().await?, (None, gone("item")));
     server.stop().await
 }
 

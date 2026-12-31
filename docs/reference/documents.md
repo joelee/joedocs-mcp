@@ -195,7 +195,7 @@ The server sends what the person checked. If a question or an answer changed sin
 
 **What waits.** A question waits for an answer until a set that counts answers it: one that is not revoked, not removed and not replaced by the same person's newer one, and in which the question is unchanged. Feedback answers what it left out only when the question was not needed, and so do accepted answers. A second set, sent after an accepted one, counts as soon as it is sent.
 
-**The comment's file** holds the answers in its front matter, beside the text that people read:
+**The comment's file** holds the answers in its front matter, beside a text that people read. The signs that Markdown and Obsidian would read are escaped there in what the person typed, so `%%draft%%` is not hidden. The text says how things were when the set was sent. The Comments tab shows the answers themselves, and links to the questions where they are now. The front matter has:
 
 | Key | What it holds |
 | --- | --- |

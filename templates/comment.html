@@ -25,7 +25,16 @@
     {% if let Some(text) = comment.resolved %}<p class="comment-resolved"><strong>Resolved:</strong> {{ text }}</p>{% endif %}
     {% if let Some((text, file)) = comment.answered %}<p class="comment-resolved"><strong>Feedback on the request{% if let Some(name) = file %} for {{ name }}{% endif %}:</strong> {{ text }}</p>{% endif %}
     {% if let Some(card) = comment.card %}<p class="ua-status"><span class="badge ua-cap {{ card.capsule.class }}">{{ card.capsule.word }}</span> {% match card.why %}{% when Why::Says(words) %}{{ words }}{% when Why::Asks { by, question } %}{{ by }} asks: <strong>{{ question }}</strong>{% when Why::Replaced { id, number } %}Replaced by <a href="#c{{ number }}">{{ id }}</a>.{% endmatch %}{% if let Some(by) = card.had_accepted %} {{ by }} had accepted it.{% endif %}{% if let Some(file) = card.gone %} Its file, <code>{{ file }}</code>, has left the document.{% endif %}</p>{% endif %}
-    <div class="markdown comment-body"{% if let Some(src) = highlight %} data-highlight-src="{{ src|safe }}"{% endif %}>{{ comment.html|safe }}</div>
+    {% if let Some(card) = comment.card %}<div class="markdown comment-body">
+      <p><strong>{{ card.said.what }}:</strong> {{ card.said.counts }}.</p>
+      <ul>{% for (question, lines) in card.said.questions %}
+        <li>{{ question|safe }}
+          <ul>{% for line in lines %}
+            <li>{% if let Some(label) = line.label %}<strong>{{ label }}:</strong> <span class="ua-text">{{ line.text }}</span>{% else %}{{ line.text }}{% endif %}</li>{% endfor %}
+          </ul>
+        </li>{% endfor %}
+      </ul>
+    </div>{% else %}<div class="markdown comment-body"{% if let Some(src) = highlight %} data-highlight-src="{{ src|safe }}"{% endif %}>{{ comment.html|safe }}</div>{% endif %}
     <div class="comment-actions">
       {% if writes %}<a href="{{ tab.href }}/new?reply_to={{ comment.id }}">{% if comment.is_own_set() %}Add feedback{% else %}Reply{% endif %}</a>{% endif %}
       {% if comment.revocable(*writes) %}<button type="button" class="link" commandfor="revoke-c{{ comment.number }}" command="show-modal">{{ comment.revoke_label() }}</button>{% endif %}

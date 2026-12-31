@@ -1908,8 +1908,8 @@ fn a_set_is_one_commit_and_its_comment_reads_well() {
 - [D-01](/admin/documents/JD-1#q-D-01) Which colour?
   - **Answer:** Teal
 
-    - not a list \\<!-- hidden -->
-  - **Comment:** Like *the* logo.
+    \\- not a list \\<!-- hidden --\\>
+  - **Comment:** Like \\*the\\* logo.
 
 - [D-02](/admin/documents/JD-1#q-D-02) Where should the count be shown?
   - Not answered, and needed.
@@ -1944,6 +1944,50 @@ fn a_set_is_one_commit_and_its_comment_reads_well() {
     assert_eq!(last.subject, "Accepted the answers in JD-1-1");
     assert_eq!(last.trailer("JoeDocs-Comment"), Some("JD-1-1"));
     assert_eq!(last.trailer("JoeDocs-Comment-Action"), Some("accept"));
+}
+
+/// JD-179 AMD01-REQ-07: nothing a person types is read as Markdown in the
+/// comment's text, and ordinary text stays as easy to read there.
+#[test]
+fn what_a_person_types_is_escaped_in_the_comment() {
+    let typed = [
+        ("50% of 3 (or 4)", "50% of 3 (or 4)"),
+        ("Use %%draft%% only", "Use \\%\\%draft\\%\\% only"),
+        ("[[a link]] ((JD-1))", "\\[\\[a link\\]\\] \\(\\(JD-1))"),
+        ("*a* _b_ `c` ~~d~~", "\\*a\\* \\_b\\_ \\`c\\` \\~\\~d\\~\\~"),
+        ("a = b, ==c== $d$", "a = b, \\=\\=c\\=\\= \\$d\\$"),
+        (
+            "<b> &amp; \\ #x a|b ^c",
+            "\\<b\\> \\&amp; \\\\ \\#x a\\|b \\^c",
+        ),
+        (
+            "- a - b\n+ c\n> d\n===",
+            "\\- a - b\n    \\+ c\n    \\> d\n    \\=\\=\\=",
+        ),
+        ("1. a\n23) b\n4 c", "1\\. a\n    23\\) b\n    4 c"),
+        ("a\n\n      far in", "a\n\n    far in"),
+        (
+            "https://a.b/c_d?e=1&f#g h_i",
+            "https://a.b/c_d?e=1&f#g h\\_i",
+        ),
+        (
+            "https://a.b/%%c%% (https://d_e)",
+            "https://a.b/\\%\\%c\\%\\% (https://d\\_e)",
+        ),
+    ];
+    let mut fx = asking();
+    let mut number = 0;
+    for (said, written) in typed {
+        answer(&mut fx, "wendy", &[("D-01", said)]);
+        let id = try_send(&mut fx, "wendy", true).unwrap();
+        number += 1;
+        let file = read(&fx, &format!("{COMMENTS}/{number}.md"));
+        assert!(
+            file.contains(&format!("\n  - **Answer:** {written}\n")),
+            "{file}"
+        );
+        revoke(&mut fx, "wendy", &id).unwrap();
+    }
 }
 
 /// What changed in JD-1 since `at`, for changes at most `seconds` old.

@@ -210,6 +210,8 @@ All but the last are for the page's script and reply in JSON, a refusal too: `{"
 | **Outdated** | A question changed or was added since, or the person sent newer answers. It says which. Accepted answers give way only to newer accepted ones | | Only if no agent had accepted them |
 | **Revoked** | The sender took them back. The agent does not use them | | Yes |
 
+- **Answers and comments on them are plain text**, shown as they were typed, with their line breaks. A `[[link]]` or `**bold**` typed there is not turned into one.
+- **Each question has a link to it**, in its file as it is called now. One that its file does not ask any more has none, and says "no longer asked".
 - **Accepted answers stand at the top**, above the other comments, the last one accepted first, in a part that you can fold. In their old place a line leads to them. A link to the comment, such as `((JD-42-3))`, opens it at the top. When a question changes, they go back to their place.
 - **Revoke and amend** asks first, then opens the document with the answers filled in, for you to correct and submit again. When the file has left the document there is nothing to correct, and the button is **Revoke**.
 - **Add feedback** is what you see instead of Reply on your own answers. Nobody edits answers that were sent.

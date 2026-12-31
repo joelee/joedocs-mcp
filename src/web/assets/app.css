@@ -1032,6 +1032,7 @@ td > :is(button.ua, .ua-said):only-child { margin-left: 0; }
 .ua-sealed { display: grid; gap: var(--space-2); }
 .ua-sealed p { margin: 0; overflow-wrap: anywhere; }
 .ua-given, .ua-row-a > :is(strong, span) { white-space: pre-line; }
+.ua-text { white-space: pre-wrap; }
 /* Next keeps what is filled in, so it stays in view in a long form. */
 .ua-foot { position: sticky; bottom: calc(-1 * var(--space-4)); display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); margin: 0 calc(-1 * var(--space-4)) calc(-1 * var(--space-4)); padding: var(--space-3) var(--space-4); border-top: 1px solid var(--border); background: var(--surface); }
 .ua-saved { margin-right: auto; }

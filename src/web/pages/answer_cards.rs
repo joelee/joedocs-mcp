@@ -7,7 +7,9 @@ use jiff::Timestamp;
 
 use super::answering::Capsule;
 use crate::db::Signed;
-use crate::store::{AnswerStatus, AnsweredFile, StandingSet, Store};
+use crate::store::{
+    AnswerStatus, AnsweredFile, SaidLine, StandingSet, Store, said_lines, set_opening,
+};
 use crate::web::WebError;
 use crate::web::key_names::KeyNames;
 
@@ -21,8 +23,42 @@ pub(crate) enum Why {
     Replaced { id: String, number: u64 },
 }
 
+/// What a set says, built from the answers and not from its comment's text,
+/// so that each is shown as it was written (JD-179 AMD01-D-08).
+pub(crate) struct Said {
+    /// What the set is.
+    pub(crate) what: String,
+    /// How many questions it answers.
+    pub(crate) counts: String,
+    /// Each question as HTML, with a link to it where it is asked now, and
+    /// what the person said to it.
+    pub(crate) questions: Vec<(String, Vec<SaidLine>)>,
+}
+
+impl Said {
+    /// `render` makes HTML of Markdown, as the document's page does.
+    fn of(document: &str, set: &StandingSet, render: &dyn Fn(&str) -> String) -> Self {
+        let row = &set.set.row;
+        let file = match &set.file {
+            AnsweredFile::Main => None,
+            AnsweredFile::File(file) | AnsweredFile::Gone(file) => Some(file.as_str()),
+        };
+        let (what, counts) = set_opening(document, file, row);
+        let questions = row.answers.iter().map(|answer| {
+            let question = render(&set.question_line(document, answer));
+            (question, said_lines(answer))
+        });
+        Self {
+            what,
+            counts,
+            questions: questions.collect(),
+        }
+    }
+}
+
 /// A set of answers, as its comment shows it.
 pub(crate) struct Card {
+    pub(crate) said: Said,
     pub(crate) capsule: Capsule,
     pub(crate) why: Why,
     /// Who had accepted it, once a question changed after.
@@ -38,7 +74,7 @@ pub(crate) struct Card {
 }
 
 impl Card {
-    fn of(document: &str, set: &StandingSet, names: &KeyNames) -> Self {
+    fn of(document: &str, set: &StandingSet, names: &KeyNames, said: Said) -> Self {
         let row = &set.set.row;
         let name = |by: &Signed| names.author(&by.by, by.key.as_deref()).name;
         let on = |by: &Signed| format!("By {} on {}.", name(by), day(&by.at));
@@ -74,6 +110,7 @@ impl Card {
         };
         let outdated = set.status == AnswerStatus::Outdated;
         Self {
+            said,
             capsule: Capsule::of(set.status),
             why,
             had_accepted: row.accepted.as_ref().filter(|_| outdated).map(name),
@@ -95,18 +132,23 @@ impl Card {
     }
 }
 
-/// The cards of document `id`'s sets of answers, by their comments' numbers.
+/// The cards of document `id`'s sets of answers, by their comments' numbers;
+/// `render` is [`Said::of`]'s.
 pub(crate) fn cards(
     store: &Store,
     id: &str,
     names: &KeyNames,
+    render: &dyn Fn(&str) -> String,
 ) -> Result<BTreeMap<u64, Card>, WebError> {
     let sets = store
         .answer_sets(id)
         .map_err(|error| WebError::from_store(&error))?;
     Ok(sets
         .iter()
-        .map(|set| (set.set.number, Card::of(id, set, names)))
+        .map(|set| {
+            let said = Said::of(id, set, render);
+            (set.set.number, Card::of(id, set, names, said))
+        })
         .collect())
 }
 

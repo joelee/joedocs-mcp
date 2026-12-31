@@ -342,18 +342,74 @@ fn first_paragraph(question: &str) -> String {
         .to_owned()
 }
 
-/// `text`, a person's, as part of a list item: its lines after the first
-/// indented, and nothing in it hidden as a comment.
-fn in_item(text: &str) -> String {
-    let text = text.trim().replace("<!--", "\\<!--");
-    let mut lines = text.lines();
-    let mut out = lines.next().unwrap_or_default().to_owned();
-    for line in lines {
-        out.push('\n');
-        if !line.trim().is_empty() {
-            out.push_str("    ");
-            out.push_str(line);
+/// Question `id`, which asks `asked`, on one line of Markdown, with a link
+/// to `address`; without one it is no longer asked.
+fn question_line(id: &str, address: Option<&str>, asked: &str) -> String {
+    let label = id.replace('_', "\\_");
+    let asked = first_paragraph(asked);
+    match address {
+        Some(address) => format!("[{label}]({address}) {asked}"),
+        None => format!("{label} (no longer asked) {asked}"),
+    }
+}
+
+/// Whether `word` is a web address that is safe to leave as it is, so that
+/// it stays a link.
+fn is_address(word: &str) -> bool {
+    let rest = word
+        .strip_prefix("https://")
+        .or_else(|| word.strip_prefix("http://"));
+    let read = |c: char| "\\`*[]<>|$^~".contains(c);
+    rest.is_some_and(|rest| {
+        !rest.contains(read) && !["%%", "((", "=="].iter().any(|s| rest.contains(s))
+    })
+}
+
+/// Writes `line`, a person's, to `out` with every sign escaped that Markdown
+/// or Obsidian would read.
+fn escape(out: &mut String, line: &str) {
+    let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    for word in line.split_inclusive(char::is_whitespace) {
+        if is_address(word.trim_end()) {
+            out.push_str(word);
+            continue;
         }
+        let start = word.as_ptr() as usize - line.as_ptr() as usize;
+        let mut before = None;
+        let mut signs = word.char_indices().peekable();
+        while let Some((at, sign)) = signs.next() {
+            let twice = before == Some(sign) || signs.peek().is_some_and(|(_, next)| *next == sign);
+            let read = match sign {
+                '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '&' | '~' | '$' | '#' | '|'
+                | '^' => true,
+                '%' | '=' | '(' if twice => true,
+                // What makes a list or a heading of a line.
+                '-' | '+' | '=' => start + at == 0,
+                '.' | ')' => digits > 0 && start + at == digits,
+                _ => false,
+            };
+            if read {
+                out.push('\\');
+            }
+            out.push(sign);
+            before = Some(sign);
+        }
+    }
+}
+
+/// `text`, a person's, as part of a list item: shown as they wrote it
+/// (JD-179 AMD01-REQ-07), its lines after the first indented.
+fn in_item(text: &str) -> String {
+    let mut out = String::new();
+    for (i, line) in text.trim().lines().enumerate() {
+        let line = line.trim();
+        if i > 0 {
+            out.push('\n');
+            if !line.is_empty() {
+                out.push_str("    ");
+            }
+        }
+        escape(&mut out, line);
     }
     out
 }
@@ -363,14 +419,72 @@ fn said(kind: &Kind, answer: &str) -> String {
     match (kind, answer) {
         (Kind::YesNo, "yes") => "Yes".to_owned(),
         (Kind::YesNo, "no") => "No".to_owned(),
-        _ => in_item(answer),
+        _ => answer.to_owned(),
     }
 }
 
-/// The text of the comment that holds `set`, of document `id` (JD-179
-/// D-10): for people, never read back.
-fn text(id: &str, set: &AnswerSetRow) -> String {
-    let file = set.file.as_deref();
+/// One thing a set says to a question, for people.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaidLine {
+    /// What `text` is; none when these are not the person's words.
+    pub label: Option<String>,
+    /// The text.
+    pub text: String,
+}
+
+impl SaidLine {
+    fn of(label: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            label: Some(label.into()),
+            text: text.into(),
+        }
+    }
+}
+
+/// What `answer` says to its question: the answer, what became of an earlier
+/// one, and the comment.
+#[must_use]
+pub fn said_lines(answer: &SentAnswer) -> Vec<SaidLine> {
+    let kind = &answer.asked.kind;
+    let mut lines = Vec::new();
+    match &answer.answer {
+        Some(given) if answer.confirmed => {
+            let before = answer.accepted_in.as_ref();
+            let before = before.map_or_else(String::new, |id| format!(", accepted in {id}"));
+            lines.push(SaidLine::of(format!("Answer{before}"), said(kind, given)));
+        }
+        Some(given) => {
+            let from = match AnswerFrom::sent(answer) {
+                AnswerFrom::Previous => "Answer from before the question changed",
+                _ => "Suggestion",
+            };
+            lines.push(SaidLine::of(
+                format!("{from}, not confirmed"),
+                said(kind, given),
+            ));
+        }
+        None => {
+            let needed = if answer.required { ", and needed" } else { "" };
+            lines.push(SaidLine {
+                label: None,
+                text: format!("Not answered{needed}."),
+            });
+            if let Some(previous) = &answer.previous {
+                let before = said(&previous.asked.kind, &previous.answer);
+                lines.push(SaidLine::of("Answer before the question changed", before));
+            }
+        }
+    }
+    if let Some(comment) = &answer.comment {
+        lines.push(SaidLine::of("Comment", comment));
+    }
+    lines
+}
+
+/// What `set` is, of the file at `file` of document `id`, and how many
+/// questions it answers.
+#[must_use]
+pub fn set_opening(id: &str, file: Option<&str>, set: &AnswerSetRow) -> (String, String) {
     let name = file.map_or_else(|| id.to_owned(), |file| format!("{file} of {id}"));
     let what = if set.feedback {
         "Feedback on"
@@ -383,54 +497,50 @@ fn text(id: &str, set: &AnswerSetRow) -> String {
     let confirmed = given.clone().filter(|a| a.confirmed).count();
     let unconfirmed = given.count() - confirmed;
     let open = set.answers.len() - confirmed - unconfirmed;
-    let answered = confirmed - accepted;
-    let mut out = format!(
-        "**{what} the questions of {name}, revision {}:** {answered} answered",
-        set.revision
-    );
-    if accepted > 0 {
-        let _ = write!(out, ", {accepted} accepted before");
-    }
-    if unconfirmed > 0 {
-        let _ = write!(out, ", {unconfirmed} not confirmed");
-    }
-    if open > 0 {
-        let _ = write!(out, ", {open} left open");
-    }
-    out.push_str(".\n");
-    for answer in &set.answers {
-        let label = answer.id.replace('_', "\\_");
-        let _ = write!(
-            out,
-            "\n- [{label}]({}) {}\n",
-            question_address(id, file, &answer.id),
-            first_paragraph(&answer.asked.text)
-        );
-        let kind = &answer.asked.kind;
-        match &answer.answer {
-            Some(given) if answer.confirmed => {
-                let before = answer.accepted_in.as_ref();
-                let before = before.map_or_else(String::new, |id| format!(", accepted in {id}"));
-                let _ = writeln!(out, "  - **Answer{before}:** {}", said(kind, given));
-            }
-            Some(given) => {
-                let from = match AnswerFrom::sent(answer) {
-                    AnswerFrom::Previous => "Answer from before the question changed",
-                    _ => "Suggestion",
-                };
-                let _ = writeln!(out, "  - **{from}, not confirmed:** {}", said(kind, given));
-            }
-            None => {
-                let needed = if answer.required { ", and needed" } else { "" };
-                let _ = writeln!(out, "  - Not answered{needed}.");
-                if let Some(previous) = &answer.previous {
-                    let before = said(&previous.asked.kind, &previous.answer);
-                    let _ = writeln!(out, "  - **Answer before the question changed:** {before}");
-                }
-            }
+    let mut counts = format!("{} answered", confirmed - accepted);
+    for (count, words) in [
+        (accepted, "accepted before"),
+        (unconfirmed, "not confirmed"),
+        (open, "left open"),
+    ] {
+        if count > 0 {
+            let _ = write!(counts, ", {count} {words}");
         }
-        if let Some(comment) = &answer.comment {
-            let _ = writeln!(out, "  - **Comment:** {}", in_item(comment));
+    }
+    let what = format!("{what} the questions of {name}, revision {}", set.revision);
+    (what, counts)
+}
+
+impl StandingSet {
+    /// The question of `answer`, one of the set's, on one line of Markdown,
+    /// with a link to it in document `id` as it is now.
+    #[must_use]
+    pub fn question_line(&self, id: &str, answer: &SentAnswer) -> String {
+        let address = match &self.file {
+            _ if !self.asked.contains(&answer.id) => None,
+            AnsweredFile::Main => Some(question_address(id, None, &answer.id)),
+            AnsweredFile::File(file) => Some(question_address(id, Some(file), &answer.id)),
+            AnsweredFile::Gone(_) => None,
+        };
+        question_line(&answer.id, address.as_deref(), &answer.asked.text)
+    }
+}
+
+/// The text of the comment that holds `set`, of document `id` (JD-179
+/// D-10): for people, never read back.
+fn text(id: &str, set: &AnswerSetRow) -> String {
+    let file = set.file.as_deref();
+    let (what, counts) = set_opening(id, file, set);
+    let mut out = format!("**{what}:** {counts}.\n");
+    for answer in &set.answers {
+        let address = question_address(id, file, &answer.id);
+        let question = question_line(&answer.id, Some(&address), &answer.asked.text);
+        let _ = write!(out, "\n- {question}\n");
+        for line in said_lines(answer) {
+            let _ = match line.label {
+                Some(label) => writeln!(out, "  - **{label}:** {}", in_item(&line.text)),
+                None => writeln!(out, "  - {}", line.text),
+            };
         }
     }
     out

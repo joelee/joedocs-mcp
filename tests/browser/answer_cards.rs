@@ -118,6 +118,77 @@ async fn a_link_opens_a_pinned_comment(page: &Page, size: (u32, u32)) -> TestRes
     Ok(())
 }
 
+/// JD-179 AMD01-AC-08 and AC-09: what a person types in the panel stands on
+/// the tab as they typed it, pinned or not, and its question's link leads
+/// there after its file was renamed.
+async fn the_tab_shows_what_was_typed(page: &Page) -> TestResult<()> {
+    const TYPED: &str =
+        "Use %%draft%% only, see [[a link]]:\n\n- <b>one</b>\n    - *two* & `three`\n\nThen stop.";
+    let s = &page.session;
+    sign_in_as_a_user(page).await?;
+    let id = page.server.new_document("Asks", "The text.\n").await?;
+    let asks = "What else? <!-- ua:D-1 -->\n";
+    let file = json!({ "document_id": id, "expected_revision": 1, "file": "one", "content": asks });
+    page.server.mcp("new_document_file", file).await?;
+    page.goto(&format!("/admin/documents/{id}?file=one"))
+        .await?;
+    point(s, ".markdown [data-ua=\"D-1\"]").await?;
+    wait_open(s, "D-1").await?;
+    s.run(
+        "const field = document.querySelector('[data-ua-form]:not([hidden]) [name=text]');
+         field.value = arguments[0];
+         field.dispatchEvent(new InputEvent('input', { bubbles: true }));",
+        &[json!(TYPED)],
+    )
+    .await?;
+    point(s, "[data-ua-form]:not([hidden]) [type=submit]").await?;
+    s.wait_for(
+        "the check before sending",
+        "return document.querySelector('[data-ua-check]').open;",
+        WAIT,
+    )
+    .await?;
+    point(s, "[data-ua-check] [type=submit]").await?;
+    wait_words(s, "[data-ua-top]", "You submitted your answers as").await?;
+    let shown = &format!(
+        "const read = document.querySelector('#c1 .comment-body').innerText; return read.includes({0}) ? {0} : read;",
+        json!(TYPED)
+    );
+    let tab = format!("/admin/documents/{id}/comments");
+    page.goto(&tab).await?;
+    let read = text(s, shown).await?;
+    ensure(read == TYPED, || format!("the tab shows {read:?}"))?;
+    let accept = json!({ "comment_id": format!("{id}-1"), "response": "accept" });
+    page.server.mcp("respond_to_answers", accept).await?;
+    page.goto(&tab).await?;
+    wait_words(s, ".ua-pins", "Accepted answers (1)").await?;
+    let read = text(s, shown).await?;
+    ensure(read == TYPED, || format!("pinned it shows {read:?}"))?;
+
+    let renamed =
+        json!({ "document_id": id, "expected_revision": 2, "file": "one", "new_file": "two" });
+    page.server.mcp("rename_document", renamed).await?;
+    let other =
+        json!({ "document_id": id, "expected_revision": 3, "file": "one", "content": asks });
+    page.server.mcp("new_document_file", other).await?;
+    page.goto(&tab).await?;
+    point(s, "#c1 .comment-body a").await?;
+    s.wait_across_pages(
+        "the question in its file",
+        "return location.search === '?file=two' && location.hash === '#q-D-1' && !!document.querySelector('.markdown [data-ua=\"D-1\"]');",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+in_both!(
+    chrome_the_tab_shows_what_was_typed,
+    firefox_the_tab_shows_what_was_typed,
+    "answer-cards-typed",
+    the_tab_shows_what_was_typed
+);
+
 /// Revoke and amend, by keyboard: Escape gives the focus back, and Enter
 /// leads to the panel, open at the first question, with the answers in it.
 async fn revoke_and_amend(page: &Page, size: (u32, u32)) -> TestResult<()> {

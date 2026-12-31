@@ -88,8 +88,8 @@ pub use answer_status::{
     Waiting, WaitingQuestion,
 };
 pub use answers::{
-    AnswerChange, AnswerForm, AnswerPage, AnswersResponse, ChangedAnswers, SaveAnswers,
-    SendAnswers, question_address,
+    AnswerChange, AnswerForm, AnswerPage, AnswersResponse, ChangedAnswers, SaidLine, SaveAnswers,
+    SendAnswers, question_address, said_lines, set_opening,
 };
 pub use approvals::{
     APPROVAL_KEYS, APPROVALS_DIR, APPROVALS_PATTERN, Approval, ApprovalId, ApprovalPage,
