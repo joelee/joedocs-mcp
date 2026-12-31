@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.10] - 2026-12-31
+
+Answer an agent's questions where it asks them. An agent puts its questions in the document they are about, and you answer them on its page, one at a time in a panel beside the text, on a computer or a phone. Your answers are saved as you give them, and the agent gets them as data, not as prose to interpret. The index is not rebuilt, but the database moves to version 20, so going back to 0.7.9 needs the backup: see [0.7.9 to 0.7.10](docs/upgrading.md#079-to-0710).
+
 ### Added
 
 - **Questions in a document** (JD-179): an agent marks a question with an HTML comment after it, such as `<!-- ua:D-01 select:Red,Green default:Red -->`, which JoeDocs, Obsidian and GitHub hide. A write that adds a mistake in a marker is refused, over MCP, in the web editor and by an upload, with the line, what is wrong and a correct example; the editor's preview says it before you save. See [Questions](docs/reference/documents.md#questions).
@@ -15,8 +19,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- **The skills ask in the document** (JD-179): the planner, the builder, the idea architect, the code review and the issue log put their questions in the document they are about, set no flag for them, accept your answers before they act on them, and never take one as an approval. These five need a server with 0.7.10.
 - **A release no longer waits for the macOS tests.** They run daily on the newest commit instead, because GitHub often has no Mac free, and one missing Mac made the whole CI run, and its badge, show as failed. Each release still builds its macOS (Apple silicon) archive on a Mac.
 - **Restore finds a file by its history** (JD-179), on the History tab, with `joedocs document restore-file` and over the admin API. A file that was archived, came back and was renamed since gets its old name and text back; before, a second file was added beside it. The dialog says so before you confirm.
+- **Dependencies:** Dependabot's updates of 2026-12-30: `rmcp` 3.16.0 to 3.17.0, `serde-saphyr` 3.1.0 to 3.2.0, `thiserror` 2.0.21 to 2.0.24 and `tokio` 1.54.2 to 1.55.0 (PR #91), `rpassword` 7.5.5 to 8.0.0, which reads passwords at the command line's prompts (PR #92), `taiki-e/install-action` 2.91.5 to 2.91.10 in the workflows (PR #93), and a newer Debian base of the container image (PR #90).
 
 ### Fixed
 
@@ -1037,7 +1043,8 @@ First release: a central MCP server for multi-project documentation, stored as M
 - **Exit codes.** `1` when `check` finds problems, `65` invalid request, `69` cannot listen or run systemd, `70` store fault, `74` output error, `78` configuration error.
 - **Packaging.** A `Dockerfile` and `compose.yaml` for a local server, and GitHub Actions CI on Linux and macOS.
 
-[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.9...HEAD
+[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.10...HEAD
+[0.7.10]: https://github.com/joelee/joedocs-mcp/compare/v0.7.9...v0.7.10
 [0.7.9]: https://github.com/joelee/joedocs-mcp/compare/v0.7.8...v0.7.9
 [0.7.8]: https://github.com/joelee/joedocs-mcp/compare/v0.7.7...v0.7.8
 [0.7.7]: https://github.com/joelee/joedocs-mcp/compare/v0.7.6...v0.7.7

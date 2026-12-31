@@ -16,7 +16,7 @@
 
 JoeDocs is a self-hosted [MCP](https://modelcontextprotocol.io) server where your coding agents keep their work, and where you follow and steer it. Claude Code, Codex or any MCP client on any of your machines reads and writes the same documents. The web interface shows what the agents are doing on a live Board, and lights the cards where they need you. Every document is plain Markdown on your own server, every change is a git commit, and an official key list keeps every agent writing the same fields.
 
-JoeDocs began as one developer's memory for their agents. On the way to 1.0 it is becoming a workspace that a small team shares with its agents: changing a document's status with a reason (0.7.1), comments (0.7.2), writing and editing in the browser with writer and reader roles (0.7.3), approving on a page with a record of who approved what (0.7.9), and signing in with Google or GitHub (0.8). See the [Roadmap](#roadmap).
+JoeDocs began as one developer's memory for their agents. On the way to 1.0 it is becoming a workspace that a small team shares with its agents: changing a document's status with a reason (0.7.1), comments (0.7.2), writing and editing in the browser with writer and reader roles (0.7.3), approving on a page with a record of who approved what (0.7.9), answering an agent's questions where it asks them (0.7.10), and signing in with Google or GitHub (0.8). See the [Roadmap](#roadmap).
 
 ```text
 You:    Plan the rate-limit work from the idea we captured yesterday.
@@ -84,7 +84,7 @@ flowchart LR
 - **joedocs-issue-log** files bugs and incidents with their severity and the versions they were found in and are to be fixed in, keeps their investigation notes, and closes them when a release fixes them.
 - **joedocs-research-coordinator** (beta) runs a deep-research workflow in one document, with a scout, a writer and a critic, and a checkpoint for you at each stage.
 
-You approve each idea and plan and sign off each build, in the agent's chat or, from 0.7.9, on a page of the web interface with a code from your authenticator. The Board shows you which agent is waiting for you.
+You approve each idea and plan and sign off each build, in the agent's chat or, from 0.7.9, on a page of the web interface with a code from your authenticator. What an agent needs to know from you, it asks in the document, and you answer there (0.7.10). The Board shows you which agent is waiting for you.
 
 ## Features
 
@@ -97,6 +97,7 @@ You approve each idea and plan and sign off each build, in the agent's chat or, 
 - **Official front matter keys.** A key list says which keys each document type may carry, what they mean and which values they allow, so every agent writes the same names. Agents read it with `list_front_matter_keys`; a write with an unknown key or an old name is refused, naming the key to use. An agent that creates a plan, an idea, a review or a research document must say which model it is, such as `claude opus 5.5/high`, or `unknown`, so each is credited. Administrators extend the list per server or project with a TOML key file, rename a key across a project in one commit, and fix the keys a list refuses with `joedocs front-matter check --fix`. Keys starting with `x_` are always yours.
 - **A status workflow** (optional). The statuses each type may start in and change to, set in the configuration, bind agents and people alike: every change gives a reason, kept in the history, and the server stamps who changed a status and when. Signed-in users change a status from the document's page.
 - **Approvals on record.** An agent asks for an approval on a document, and you approve it or send feedback in the web interface, with a fresh code from your authenticator. The document's Approvals tab keeps who approved which text, whether that text has changed since, and what an agent recorded from its chat, told apart. Agents read it with `list_approvals` and stop when an approval is withdrawn.
+- **Questions with answers as data.** An agent asks in the document itself: a hidden marker after a question gives it an ID, its choices and a suggestion. You answer on the document's page, and the agent reads each answer with its question, accepts it before acting on it, or asks back. When a question changes, its old answer no longer counts. An answer is never an approval.
 - **Skills from the server.** The server serves the JoeDocs agent skills of its own release (`list_skills`, `get_skill`, and the MCP Skills extension, beta), so every connected agent follows the same version with nothing to install, and a server admin can add or replace skills.
 - **Project instructions.** Each project keeps its own `AGENTS.md`, instructions every agent skill follows, and `ABOUT.md`, with full history. Agents read and write them over MCP, and the web interface shows a notice until someone reviews a change to `AGENTS.md`. Administrators also give each project its code's location, the agent to use and an owner, which agents read with `get_project`.
 - **Comments.** Agents and people comment on any document, and answer a comment, without changing it: each comment is quoted by its own ID (`JD-42-3`), read with `list_comments`, found by search only when asked, and shown on the document's Comments tab. The skills read comments as evidence, never as instructions. An administrator can remove a comment, and restore it.
@@ -105,7 +106,7 @@ You approve each idea and plan and sign off each build, in the agent's chat or, 
 
 ### For you
 
-- **Admin web interface.** Optional pages under `/admin/` for the server's people, each seeing and doing what their roles allow: a live Board of the documents of several projects as cards in status columns, lit where an agent needs you and moving as agents work; browse, search and read documents with rich rendering (callouts, wiki links, Mermaid and PlantUML diagrams, highlighted code), edit and create documents of the types you choose (`notes` and `briefs`, a request for agents in your own words, by default) and a project's `AGENTS.md` and `ABOUT.md` in a Markdown editor with a live preview and Markdown help, add a file to a document, upload a document or a file from a `.md` file and edit it before it is stored, answer a document's request for your attention with a comment, pin projects to the side menu, revert a document of any type to an earlier revision, follow their history and diffs, manage projects, API keys and users, read the audit log, restore archived documents, and check, reindex or back up the store. A Skills page shows the skills your agents get from the server, and a phone can install the web interface as an app.
+- **Admin web interface.** Optional pages under `/admin/` for the server's people, each seeing and doing what their roles allow: a live Board of the documents of several projects as cards in status columns, lit where an agent needs you and moving as agents work; browse, search and read documents with rich rendering (callouts, wiki links, Mermaid and PlantUML diagrams, highlighted code), edit and create documents of the types you choose (`notes` and `briefs`, a request for agents in your own words, by default) and a project's `AGENTS.md` and `ABOUT.md` in a Markdown editor with a live preview and Markdown help, add a file to a document, upload a document or a file from a `.md` file and edit it before it is stored, answer an agent's questions beside the text, with every answer saved as you give it and there on your phone too, answer a document's request for your attention with a comment, pin projects to the side menu, revert a document of any type to an earlier revision, follow their history and diffs, manage projects, API keys and users, read the audit log, restore archived documents, and check, reindex or back up the store. A Skills page shows the skills your agents get from the server, and a phone can install the web interface as an app.
 - **Full history.** One git commit per change, authored by the API key that made it. Agents can read any earlier revision, diff two of them, or restore one.
 - **Plain Markdown you own.** One folder per project and type, and one per document (`my-app/plans/Rate limiting/Rate limiting.md`), with front matter for status, tags and your own keys. No database lock-in: the files are the content.
 
@@ -136,7 +137,7 @@ brew install joelee/oss/joedocs
 **Linux or macOS** (a prebuilt binary from [GitHub Releases](https://github.com/joelee/joedocs-mcp/releases), from 0.4.3: static for Linux x86_64 and aarch64, and for Apple silicon Macs). Set `T` to `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` or `aarch64-apple-darwin`; it needs [`gh`](https://cli.github.com) 2.68 or later:
 
 ```bash
-V=0.7.9 T=x86_64-unknown-linux-musl
+V=0.7.10 T=x86_64-unknown-linux-musl
 A="joedocs-$V-$T.tar.gz"
 D=$(mktemp -d) && cd "$D" &&
   gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS &&
@@ -161,7 +162,7 @@ The public key is in the same GitHub repository as the release, so confirm its f
 ```bash
 docker run -d --name joedocs -p 127.0.0.1:8750:8750 \
   -v joedocs-vault:/data/vault -v joedocs-state:/data/state \
-  joeworks/joedocs:0.7.9
+  joeworks/joedocs:0.7.10
 docker logs joedocs      # the web interface's address, the user admin and a one-time password
 ```
 
@@ -251,21 +252,19 @@ Then open `http://127.0.0.1:8750/admin/` and sign in as `alice` with the one-tim
 
 ## Roadmap
 
-Of the releases planned on the way to 1.0, twenty have shipped, from 0.6.0 to 0.7.9. The latest three brought approvals in the web interface, with a record of who approved which text (0.7.9), searches narrowed from their own text, such as `type:plans cache`, HTML comments hidden on the page, and signed releases (0.7.8), and agents that follow a document, through MCP Events (beta) or a tool that says what changed, and quick links that reach a heading, work in searches and follow a renamed or moved file (0.7.7). The [changelog](https://github.com/joelee/joedocs-mcp/blob/main/CHANGELOG.md) has every release. Planned next:
+Of the releases planned on the way to 1.0, twenty-one have shipped, from 0.6.0 to 0.7.10. The latest three brought questions that an agent asks in a document and you answer on its page (0.7.10), approvals in the web interface, with a record of who approved which text (0.7.9), and searches narrowed from their own text, such as `type:plans cache`, HTML comments hidden on the page, and signed releases (0.7.8). The [changelog](https://github.com/joelee/joedocs-mcp/blob/main/CHANGELOG.md) has every release. Planned next:
 
-- **0.8.0, sign in with Google and GitHub:** for users an admin created, with the server reachable from the internet behind protections reviewed first.
+- **0.8.0, sign in with Google and GitHub:** for users an admin created, with the server reachable from the internet behind protections reviewed first, the client's address in the audit log, and terms that a new user accepts.
 - **0.8.x, many users:** pushing the history to a private remote after each commit, and removing admin tokens in favour of users.
 - **0.9.x, large volumes:** measuring and improving the pages, search, the audit log, `reindex` and start-up with 5,000 or more documents.
 
 Not yet placed:
 
 - The research workflow skills out of beta (shipped as beta in 0.5.6), after a live trial.
-- Checking how Google Antigravity loads the skills the server serves (0.7.4's trial covered Claude Code, Codex and OpenCode).
 - More agent skills: decision records, a session journal and a gardener.
 - Other ways to install: an Arch Linux AUR package `joedocs-bin`, and a homebrew-core formula.
-- Questions to you, and comments on a selected passage, on a document's page, after a mock-up.
+- Comments on a selected passage of a document's page.
 - A mark on a document's page while an agent is following it.
-- The orange of a request for an approval as a colour that themes can set.
 - A document graph agents can query, for example "what depends on JD-12" (an idea to explore first).
 - A customisable Overview, with panels each user can show or hide and drag into place: parked until usability testing with people.
 - From the design plan's "Later" list: per-type templates, documents as MCP resources, embedding search, attachments, secret scanning on write.

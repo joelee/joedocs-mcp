@@ -82,7 +82,7 @@ To see what a server serves, open **Skills** in its web interface (`/admin/skill
 
 ### The route per host
 
-What the 0.7.4 trial found, per host and build (2026-12-22). Every host listed followed the served skill both when the request named it and when it did not; none needed the skill named.
+What the 0.7.4 trial found, per host and build (2026-12-22), and what Antigravity did in use since. Every host in the trial followed the served skill both when the request named it and when it did not; none needed the skill named.
 
 | Host and build | Route | Prompts in the trial |
 | --- | --- | --- |
@@ -91,7 +91,7 @@ What the 0.7.4 trial found, per host and build (2026-12-22). Every host listed f
 | Claude Code 2.1.353, `claude -p` | the bridge | as your `--allowedTools` allow |
 | Codex 0.179.0 | the bridge | none to read a skill; with Codex's default policy, one for each JoeDocs write and one for a commit outside its sandbox |
 | OpenCode 2.6.4 | native, now and then the bridge | none, by default |
-| Antigravity | unknown: not yet tried | - |
+| Antigravity | not recorded; it followed the served code review skill in a review and its re-review (2026-12-25) | not recorded |
 
 Another host or build is unknown until tried, but any host that calls MCP tools can take the bridge.
 

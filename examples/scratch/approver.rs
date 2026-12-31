@@ -1,6 +1,7 @@
 //! The sample's person, for `scratch_seed.rs` (JD-173): signs in to the web
 //! interface with a one-time password, sets up an authenticator, and
-//! approves with a code, sends feedback and withdraws, as no agent can. The
+//! approves with a code, sends feedback, withdraws, and answers questions
+//! (JD-179), as no agent can. The
 //! password it sets is dropped with it: `joedocs user reset-password` gives a
 //! new one.
 
@@ -9,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use joedocs::totp;
 use reqwest::{Response, header};
+use serde_json::{Value, json};
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -75,6 +77,68 @@ impl Approver {
         self.submit(&page, "approval-withdraw", &fields).await
     }
 
+    /// Answers questions of `file` of the document `id` (the main file when
+    /// empty), each given as its ID, the answer and a comment on it, and sends
+    /// them as `submit` or as `feedback`.
+    pub(crate) async fn answer(
+        &mut self,
+        id: &str,
+        file: &str,
+        given: &[(&str, &str, &str)],
+        how: &str,
+    ) -> Result<()> {
+        let given: Vec<Value> = given
+            .iter()
+            .map(|(question, answer, comment)| {
+                json!({ "question": question, "answer": answer, "comment": comment, "ago": 0 })
+            })
+            .collect();
+        let given = Value::from(given).to_string();
+        self.send_answers(id, file, "", &given).await?;
+        self.send_answers(id, file, &format!("/{how}"), "").await
+    }
+
+    /// Takes back the answers in comment `number` of the document `id`.
+    pub(crate) async fn revoke(&mut self, id: &str, number: u64) -> Result<()> {
+        let csrf = self.csrf(id).await?;
+        let path = format!("/admin/documents/{id}/answers/{number}/revoke");
+        self.post(&path, &[("csrf", &csrf)]).await
+    }
+
+    /// Posts to a route of the answers to `file`, with the form as it is now.
+    async fn send_answers(&mut self, id: &str, file: &str, route: &str, given: &str) -> Result<()> {
+        let csrf = self.csrf(id).await?;
+        let answers = format!("/admin/documents/{id}/answers");
+        let query = form_urlencoded::Serializer::new(String::new())
+            .append_pair("file", file)
+            .finish();
+        let form: Value = serde_json::from_str(&self.get(&format!("{answers}?{query}")).await?)?;
+        let (revision, base) = (form["revision"].to_string(), form["base"].to_string());
+        let mut fields = vec![
+            ("csrf", csrf.as_str()),
+            ("file", file),
+            ("revision", &revision),
+        ];
+        if given.is_empty() {
+            fields.push(("state", form["state"].as_str().unwrap_or_default()));
+        } else {
+            fields.extend([("base", base.as_str()), ("answers", given)]);
+        }
+        let path = format!("{answers}{route}");
+        let reply = self.send(&path, &fields).await?;
+        if reply.status() != 200 {
+            return Err(format!("POST {path} answered {}", reply.text().await?).into());
+        }
+        Ok(())
+    }
+
+    /// The form token of the page of the document `id`.
+    async fn csrf(&mut self, id: &str) -> Result<String> {
+        let page = self.get(&format!("/admin/documents/{id}")).await?;
+        let token = between(&page, "name=\"csrf\" value=\"", "\"");
+        Ok(token.ok_or("the page has no form token")?.to_owned())
+    }
+
     /// Fills in and sends the form of `page` with this `class`, its hidden
     /// fields as they are.
     async fn submit(&mut self, page: &str, class: &str, filled: &[(&str, &str)]) -> Result<()> {
@@ -128,6 +192,14 @@ impl Approver {
 
     /// Sends a form, which must be answered with a redirect.
     async fn post(&mut self, path: &str, fields: &[(&str, &str)]) -> Result<()> {
+        let reply = self.send(path, fields).await?;
+        if !reply.status().is_redirection() {
+            return Err(format!("POST {path} answered {}", reply.status()).into());
+        }
+        Ok(())
+    }
+
+    async fn send(&mut self, path: &str, fields: &[(&str, &str)]) -> Result<Response> {
         let body = form_urlencoded::Serializer::new(String::new())
             .extend_pairs(fields)
             .finish();
@@ -141,10 +213,7 @@ impl Approver {
             .send()
             .await?;
         self.keep_cookies(&reply);
-        if !reply.status().is_redirection() {
-            return Err(format!("POST {path} answered {}", reply.status()).into());
-        }
-        Ok(())
+        Ok(reply)
     }
 
     fn cookie(&self) -> String {

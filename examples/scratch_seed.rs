@@ -35,13 +35,18 @@
 //! `SCRATCH_APPROVER_PASSWORD`. And a note with every heading level, for "On
 //! this page".
 //!
+//! Then questions to answer (JD-179): a note with every kind, one that asks
+//! in its other files, a plan that asks for an approval too, and a note with
+//! the user's answers in every status.
+//!
 //! `SCRATCH_ONLY=links` writes only the link map's documents,
 //! `SCRATCH_ONLY=comments` only the comments' document,
 //! `SCRATCH_ONLY=quicklinks` only the quick links' documents,
 //! `SCRATCH_ONLY=briefs` only the brief, `SCRATCH_ONLY=approvals` only
-//! the approvals' documents and the note with every heading level, and
-//! `SCRATCH_ONLY=requests` only the last three of the approvals' documents,
-//! to add them to a store seeded before they existed.
+//! the approvals' documents, the note with every heading level and the
+//! questions, `SCRATCH_ONLY=requests` only the last three of the approvals'
+//! documents, and `SCRATCH_ONLY=questions` only the questions, to add them
+//! to a store seeded before they existed.
 
 use std::error::Error;
 use std::io::Write as _;
@@ -55,6 +60,8 @@ use serde_json::{Value, json};
 
 #[path = "scratch/approver.rs"]
 mod approver;
+#[path = "scratch/questions.rs"]
+mod questions;
 
 use approver::Approver;
 
@@ -123,10 +130,14 @@ async fn main() -> Result<()> {
         let plan = approvals(&client, &mut person).await?;
         requests(&client, &mut person, &plan).await?;
         headings(&client).await?;
+        questions::questions(&client, &mut person).await?;
     }
     if only == "requests" {
         let plan = approvals_sample(&client).await?;
         requests(&client, &mut person(server).await?, &plan).await?;
+    }
+    if only == "questions" {
+        questions::questions(&client, &mut person(server).await?).await?;
     }
 
     client.cancel().await?;
