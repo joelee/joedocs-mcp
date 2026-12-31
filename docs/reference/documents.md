@@ -156,12 +156,12 @@ This holds for every write that brings a text: the MCP tools, the web editor and
 
 From 0.7.10, a person who may comment on a document can answer its questions. Their answers to the questions of one file are a **set**. They are sent together, as one comment.
 
-**Before they are sent**, answers are the person's own. The server keeps them, so they are there in every browser that person signs in with, and nobody else sees them. When two browsers save an answer to the same question, the one that was given last counts. Unsent answers go when they are sent, when the document is archived and when the user is removed.
+**Before they are sent**, answers are the person's own. The server keeps them, so they are there in every browser that person signs in with, and nobody else sees them. When two browsers save an answer to the same question, the one that was given last counts; the [exact rule](admin-web-interface.md) is with the answers' routes. Unsent answers go when they are sent, when the document is archived and when the user is removed.
 
 **A set is sent** in one of two ways:
 
 - as **answers**, when every needed question is answered and every changed one was looked at again;
-- as **feedback**, with the rest left open.
+- as **feedback**, with the rest left open. It must say something new: an answer, a comment, or a blank that takes something away, which is the agent's suggestion or an answer it accepted. Without any of these it is refused.
 
 The server sends what the person checked. If a question or an answer changed since, nothing is sent, and they check again.
 
