@@ -25,7 +25,7 @@ use super::documents::{live_row, parse_id, sha256};
 use super::file_changes::{parse_path, require_multifile};
 use super::files::is_main_name;
 use super::journal::Journal;
-use super::{Actor, Capability, Error, Role, Store, begin_write};
+use super::{Actor, Admin, Capability, Error, GlobalRole, Role, Roles, Store, begin_write};
 use crate::db::{
     self, AnswerSet, AnswerSetRow, Asked, DocumentRow, Given, SentAnswer, Signed, UnsentRow,
 };
@@ -74,6 +74,11 @@ pub struct AnswerChange {
     /// [`AnswerForm::now`] tells it (JD-179 AMD01-D-06). A later time than
     /// now counts as now.
     pub at: i64,
+    /// What the question's links led to on the page where they gave it:
+    /// [`FormQuestion::links`] of that form. When a link leads elsewhere
+    /// now, or this is missing, the question counts as changed since
+    /// (AMD02-D-04).
+    pub links: Option<Vec<String>>,
 }
 
 /// Answers to send, as the check before sending showed them.
@@ -136,7 +141,10 @@ impl AnswerForm {
             .iter()
             .map(|asked| {
                 let FormQuestion {
-                    question, shown, ..
+                    question,
+                    shown,
+                    links,
+                    ..
                 } = asked;
                 let earlier = shown.earlier.as_ref().map(|earlier| &earlier.given);
                 serde_json::json!([
@@ -146,6 +154,7 @@ impl AnswerForm {
                     question.kind.choices(),
                     question.suggestion,
                     question.required,
+                    links,
                     shown.answer,
                     shown.from.as_str(),
                     shown.comment,
@@ -617,6 +626,14 @@ impl Store {
         Ok(Located { all, file })
     }
 
+    /// The roles of the user `id`; none for one that is gone.
+    fn roles_of(&self, id: &str) -> Result<Roles, Error> {
+        match db::find_user_by_id(&self.conn, id)? {
+            Some(user) => self.roles(&Admin::User(user)),
+            None => Ok(Roles::new(GlobalRole::NoAccess, [], [])),
+        }
+    }
+
     /// The form of `user` for the file `at`.
     fn opened(&self, user: &str, at: &Located<'_>) -> Result<Opened, Error> {
         let Located { all, file } = at;
@@ -660,7 +677,7 @@ impl Store {
             questions: if locked {
                 sent_as_is(all, file, last)
             } else {
-                all.shown(file, (last, accepted), &count)?
+                all.shown(file, (last, accepted), &count, &self.roles_of(user)?)?
             },
             gone: if locked {
                 Vec::new()
@@ -751,12 +768,23 @@ impl Store {
         }
         refuse_accepted(&form, &request.changes)?;
         let on_page = self.on_page(&request.page, &at)?;
+        let roles = self.roles(&Admin::User(user.clone()))?;
         let mut rows: Vec<UnsentRow> = unsent
             .into_iter()
             .filter(|row| row.base == form.base)
             .collect();
         for change in &request.changes {
-            keep(&mut rows, change, change.at.min(form.now), &on_page)?;
+            let id = &change.question;
+            let (_, asked) = on_page
+                .iter()
+                .find(|(known, _)| known == id)
+                .ok_or_else(|| {
+                    Error::invalid("answers", format!("the page has no question {id}"))
+                })?;
+            let mut asked = asked.clone();
+            let links = std::mem::take(&mut asked.asked.links);
+            asked.asked.links = at.all.links_then(change.links.as_deref(), links, &roles)?;
+            keep(&mut rows, change, change.at.min(form.now), asked)?;
         }
         for row in &mut rows {
             row.file.clone_from(&at.file);
@@ -1314,19 +1342,14 @@ fn with_actions(fields: &Fields, set: &AnswerSetRow) -> Fields {
     fields
 }
 
-/// Puts `change`, given at `at`, into `rows`; `on_page` are the questions of
-/// the page it was given on.
+/// Puts `change`, given at `at` to the question `asked`, into `rows`.
 fn keep(
     rows: &mut Vec<UnsentRow>,
     change: &AnswerChange,
     at: i64,
-    on_page: &[(String, Given)],
+    asked: Given,
 ) -> Result<(), Error> {
     let id = &change.question;
-    let (_, asked) = on_page
-        .iter()
-        .find(|(known, _)| known == id)
-        .ok_or_else(|| Error::invalid("answers", format!("the page has no question {id}")))?;
     check_length(id, "comment on", &change.comment)?;
     let given = match &change.answer {
         None => None,
@@ -1346,7 +1369,7 @@ fn keep(
             }
             Some(Given {
                 answer: answer.to_owned(),
-                ..asked.clone()
+                ..asked
             })
         }
     };

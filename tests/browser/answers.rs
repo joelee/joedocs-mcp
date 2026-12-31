@@ -790,6 +790,52 @@ async fn a_page_left_behind_answers_its_own_file(page: &Page) -> TestResult<()> 
     })
 }
 
+/// JD-179 AMD02-AC-03: a link that leads somewhere since the question was
+/// answered, with the answer still in the browser, asks for another look,
+/// after a reload and in a page that stayed open; Next keeps the answer.
+async fn a_link_leads_elsewhere_before_the_first_save(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    sign_in_as_a_user(page).await?;
+    for (guide, reload) in [("First guide", false), ("Second guide", true)] {
+        let asks = format!(
+            "Follow [[{guide}]]? <!-- ua:D-1 select:Red,Green -->\n\nWhat else? <!-- ua:D-2 -->\n"
+        );
+        let id = page.server.new_document("Asks", &asks).await?;
+        open_document(page, &id).await?;
+        s.run(OFFLINE, &[]).await?;
+        s.click(&s.find(".markdown [data-ua=\"D-1\"]").await?)
+            .await?;
+        choose(s, "Red").await?;
+        wait_words(s, &in_form("[data-ua-saved]"), "Not saved yet").await?;
+        page.server.new_document(guide, "Text.\n").await?;
+        if reload {
+            open_document(page, &id).await?;
+        } else {
+            s.run("window.joedocsOnline();", &[]).await?;
+        }
+        wait_words(s, ".markdown [data-ua=\"D-1\"]", "Look again: Red").await?;
+        wait_saved(s).await?;
+        if reload {
+            s.click(&s.find(".markdown [data-ua=\"D-1\"]").await?)
+                .await?;
+        }
+        wait_words(s, &in_form(".ua-stale"), "This question changed").await?;
+        let link = "return document.querySelector('[data-ua-form=\"D-1\"] .ua-question a')?.textContent || '';";
+        s.wait_for(
+            "the link as it is now",
+            &format!("{} === {};", link.trim_end_matches(';'), json!(guide)),
+            WAIT,
+        )
+        .await?;
+        next(s).await?;
+        wait_words(s, ".markdown [data-ua=\"D-1\"]", "✓ Red").await?;
+        wait_saved(s).await?;
+        open_document(page, &id).await?;
+        wait_words(s, ".markdown [data-ua=\"D-1\"]", "✓ Red").await?;
+    }
+    Ok(())
+}
+
 const COUNT_SWAPS: &str = "window.joedocsSwaps = 0; document.addEventListener('joedocs:swapped', () => { window.joedocsSwaps += 1; });";
 
 async fn wait_swaps(s: &Session, count: u64) -> TestResult<()> {
@@ -1643,6 +1689,12 @@ in_both!(
     firefox_answers_survive_a_lost_connection,
     "answers-offline",
     answer_without_a_connection
+);
+in_both!(
+    chrome_a_link_leads_elsewhere_before_the_first_save,
+    firefox_a_link_leads_elsewhere_before_the_first_save,
+    "answers-link",
+    a_link_leads_elsewhere_before_the_first_save
 );
 in_both!(
     chrome_a_draft_waits_for_its_file,

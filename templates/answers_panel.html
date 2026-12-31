@@ -9,7 +9,7 @@
 </section>
 <section class="ua-panel" role="dialog" aria-label="Answer a question" data-ua-panel hidden>
 {% for q in view.questions %}
-<form class="ua-form" data-ua-form="{{ q.id }}" data-asked="{{ q.asked }}" data-revision="{{ view.form.revision }}" data-place="{{ q.place.number }}/{{ q.place.total }}/{{ q.place.back }}/{{ q.place.on }}"{% if q.accepted.is_some() && !view.locked %} data-accepted{% endif %}{% if q.required %} data-required{% endif %}{% if q.given %} data-given{% endif %}{% if q.needed %} data-needed{% endif %}{% if q.changed %} data-changed{% endif %} hidden>
+<form class="ua-form" data-ua-form="{{ q.id }}" data-asked="{{ q.asked }}"{% if let Some(links) = q.links %} data-links="{{ links }}"{% endif %} data-revision="{{ view.form.revision }}" data-place="{{ q.place.number }}/{{ q.place.total }}/{{ q.place.back }}/{{ q.place.on }}"{% if q.accepted.is_some() && !view.locked %} data-accepted{% endif %}{% if q.required %} data-required{% endif %}{% if q.given %} data-given{% endif %}{% if q.needed %} data-needed{% endif %}{% if q.changed %} data-changed{% endif %} hidden>
   <div class="ua-head">
     <p class="ua-count" tabindex="-1">Question {{ q.place.number }} of {{ q.place.total }} <code>{{ q.id }}</code>{% if q.required && !view.locked && q.accepted.is_none() %} <span class="ua-tag ua-needed">Needed</span>{% endif %}</p>
     <button type="button" class="secondary ua-close" data-ua-act="close" aria-label="Close" title="Close (Esc)">×</button>

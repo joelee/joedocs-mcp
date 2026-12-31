@@ -98,11 +98,12 @@
   };
 
   // --- Answers the server does not have yet -------------------------------
-  // By question: `{ answer, comment, at, file, revision, refused }`. `answer`
-  // is left out while only the comment changed; `at` is when it was given, by
-  // the server's clock; `revision` is the one whose question was answered,
-  // and `file` what the file was called then; `refused` is why the server
-  // will not have it. A Map, as a question's ID may be `__proto__`.
+  // By question: `{ answer, comment, at, file, revision, links, refused }`.
+  // `answer` is left out while only the comment changed; `at` is when it was
+  // given, by the server's clock; `revision` is the one whose question was
+  // answered, `file` what the file was called then, and `links` what the
+  // question's links led to, as the server says it; `refused` is why the
+  // server will not have it. A Map, as a question's ID may be `__proto__`.
   const unsaved = new Map();
   // Where they are kept: under what the server calls the file whatever its
   // path is, as another file can take that (AMD02-D-02).
@@ -230,13 +231,15 @@
       return;
     }
     const before = unsaved.get(id);
-    const { file, revision } = before && !answered ? before : { file: parts.dataset.file, revision: form.dataset.revision };
+    const page = { file: parts.dataset.file, revision: form.dataset.revision, links: form.dataset.links };
+    const { file, revision, links } = before && !answered ? before : page;
     unsaved.set(id, {
       ...(answered || before?.answer !== undefined ? { answer: valueOf(form) } : {}),
       comment: commentOf(form),
       at: Math.round(Date.now() + ahead),
       file,
       revision,
+      links,
     });
     keep();
     if (answered) {
@@ -329,7 +332,7 @@
     revision: batch[0][1].revision,
     base: parts.dataset.base,
     // What is undefined is left out.
-    answers: JSON.stringify(batch.map(([question, { answer, comment, at }]) => ({ question, answer, comment, at }))),
+    answers: JSON.stringify(batch.map(([question, { answer, comment, at, links }]) => ({ question, answer, comment, at, links }))),
   });
   // The answers to send next: those given at one revision, the lowest.
   const nextBatch = () => {

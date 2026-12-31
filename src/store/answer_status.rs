@@ -7,13 +7,16 @@
 //! set is never marked outdated: it is, while one of its questions has
 //! changed.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt;
 use std::ops::Range;
+use std::rc::Rc;
 
 use jiff::{SignedDuration, Timestamp};
 
 use super::identity::FileHistory;
-use super::{Error, FileMatch, Store};
+use super::{Error, FileMatch, Roles, Store};
 use crate::clock::format_milliseconds;
 use crate::db::{
     self, AnswerSet, Asked, DocumentRow, Given, QuestionRow, SentAnswer, Signed, UnsentRow,
@@ -192,6 +195,12 @@ pub struct FormQuestion {
     /// The person's answer that an agent accepted, which stands until a
     /// question changes.
     pub accepted: Option<SentAnswer>,
+    /// What its links lead to now, in order, for an answer to say which ones
+    /// its page showed ([`AnswerChange::links`]): empty for one that leads
+    /// nowhere, or to what the person may not see.
+    ///
+    /// [`AnswerChange::links`]: super::AnswerChange::links
+    pub links: Vec<String>,
 }
 
 impl FormQuestion {
@@ -213,6 +222,7 @@ impl FormQuestion {
             question,
             shown,
             accepted: said.filter(|said| said.accepted_in.is_some()).cloned(),
+            links: Vec::new(),
         }
     }
 
@@ -283,7 +293,10 @@ enum FileKey {
 pub(super) struct DocumentAnswers<'a> {
     store: &'a Store,
     pub(super) row: DocumentRow,
-    files: FileHistory,
+    files: Rc<FileHistory>,
+    /// The files of the documents that links lead to, `row`'s too, each read
+    /// once.
+    histories: RefCell<HashMap<String, Rc<FileHistory>>>,
     questions: Vec<QuestionRow>,
     sets: Vec<(AnswerSet, Option<FileKey>)>,
 }
@@ -292,9 +305,21 @@ pub(super) struct DocumentAnswers<'a> {
 struct Linked {
     /// Where the question names what it links to.
     at: Range<usize>,
-    /// What that is: a document (`JD-5`), a file at its document's revision
-    /// (`JD-5r7/items/x`), or empty for a link that leads nowhere.
+    /// What that is: a document (`JD-5`), a file by the revision and the path
+    /// at which it was made (`JD-5r7/items/x`), or empty for a link that
+    /// leads nowhere.
     to: String,
+}
+
+/// What a link led to when that cannot be told, which is never the same as
+/// anything.
+const UNKNOWN: &str = "?";
+
+/// The file that was at `path` at `revision` of document `id`, whose files
+/// are `files`, as [`Linked::to`] names it: the same however it is renamed.
+fn target_of(files: &FileHistory, id: &str, path: &str, revision: u64) -> String {
+    let (revision, path) = files.made(path, revision).unwrap_or((revision, path));
+    format!("{id}r{revision}/{path}")
 }
 
 /// The document, revision and path of `JD-5r7/items/x`.
@@ -333,13 +358,15 @@ fn is_other(kind: &Kind, answer: &str) -> bool {
 impl<'a> DocumentAnswers<'a> {
     pub(super) fn of(store: &'a Store, row: DocumentRow) -> Result<Self, Error> {
         let conn = &store.conn;
-        let files = FileHistory::of(conn, &row.id)?;
+        let files = Rc::new(FileHistory::of(conn, &row.id)?);
+        let histories = HashMap::from([(row.id.clone(), Rc::clone(&files))]);
         let questions = db::questions_of(conn, &row.id)?;
         let sets = db::answer_sets_of(conn, &row.id)?;
         let mut all = Self {
             store,
             row,
             files,
+            histories: RefCell::new(histories),
             questions,
             sets: Vec::with_capacity(sets.len()),
         };
@@ -348,6 +375,17 @@ impl<'a> DocumentAnswers<'a> {
             all.sets.push((set, key));
         }
         Ok(all)
+    }
+
+    /// The files that document `id` has and had.
+    fn history(&self, id: &str) -> Result<Rc<FileHistory>, Error> {
+        if let Some(known) = self.histories.borrow().get(id) {
+            return Ok(Rc::clone(known));
+        }
+        let read = Rc::new(FileHistory::of(&self.store.conn, id)?);
+        let mut histories = self.histories.borrow_mut();
+        histories.insert(id.to_owned(), Rc::clone(&read));
+        Ok(read)
     }
 
     /// The file that was at `file` at `revision`.
@@ -432,7 +470,8 @@ impl<'a> DocumentAnswers<'a> {
             return Ok(id);
         }
         if let Some(path) = self.store.find_file(&self.row.id, page)? {
-            return Ok(format!("{}r{}/{path}", self.row.id, self.row.revision));
+            let Self { files, row, .. } = self;
+            return Ok(target_of(files, &row.id, &path, row.revision));
         }
         match db::find_archived_by_title(&self.store.conn, &self.row.project, page)? {
             Some(id) => Ok(id),
@@ -448,9 +487,12 @@ impl<'a> DocumentAnswers<'a> {
             .iter()
             .filter(|file| file.archived_at.is_some() && file.path.eq_ignore_ascii_case(path))
             .max_by_key(|file| file.revision);
-        Ok(last.map_or_else(String::new, |file| {
-            format!("{id}r{}/{}", file.revision.saturating_sub(1), file.path)
-        }))
+        let Some(file) = last else {
+            return Ok(String::new());
+        };
+        let history = self.history(id)?;
+        let before = file.revision.saturating_sub(1);
+        Ok(target_of(&history, id, &file.path, before))
     }
 
     /// What the quick link `((id/path))` leads to, also in the archive.
@@ -464,7 +506,10 @@ impl<'a> DocumentAnswers<'a> {
             Err(error) => return Err(error),
         };
         match files.find(path, || self.store.short_form_list(id)) {
-            FileMatch::Found(path) => Ok(format!("{id}r{}/{path}", row.revision)),
+            FileMatch::Found(path) => {
+                let history = self.history(id)?;
+                Ok(target_of(&history, id, path, row.revision))
+            }
             FileMatch::Ambiguous(_) => Ok(String::new()),
             FileMatch::Missing => self.archived_file(id, path),
         }
@@ -474,6 +519,63 @@ impl<'a> DocumentAnswers<'a> {
     pub(super) fn links_of(&self, text: &str) -> Result<Vec<String>, Error> {
         let links = self.linked(text)?;
         Ok(links.into_iter().map(|link| link.to).collect())
+    }
+
+    /// What the links of `text` lead to now, as a person with `roles` may
+    /// know it ([`FormQuestion::links`]).
+    pub(super) fn links_shown(&self, text: &str, roles: &Roles) -> Result<Vec<String>, Error> {
+        let mut links = self.links_of(text)?;
+        for link in &mut links {
+            if !self.sees(roles, link)? {
+                link.clear();
+            }
+        }
+        Ok(links)
+    }
+
+    /// Whether a person with `roles` may know of the document or file
+    /// `target`, one that is there.
+    fn sees(&self, roles: &Roles, target: &str) -> Result<bool, Error> {
+        let id = file_target(target).map_or(target, |(id, ..)| id);
+        let project = self.store.document_project(id)?;
+        Ok(project.is_none_or(|project| roles.sees(&project)))
+    }
+
+    /// Whether `target` names a document, or a file by a revision at which
+    /// it was there, also one that is in the archive now.
+    fn exists(&self, target: &str) -> Result<bool, Error> {
+        Ok(match file_target(target) {
+            Some((id, revision, path)) => self.history(id)?.file(path, revision).is_some(),
+            None => db::get_document(&self.store.conn, target)?.is_some(),
+        })
+    }
+
+    /// What links that lead to `now` led to on the page where a person with
+    /// `roles` answered: `said`, as the page got it from
+    /// [`FormQuestion::links`] (JD-179 AMD02-D-04). It comes from outside, so
+    /// it is only taken when it names what is there and they may see.
+    pub(super) fn links_then(
+        &self,
+        said: Option<&[String]>,
+        now: Vec<String>,
+        roles: &Roles,
+    ) -> Result<Vec<String>, Error> {
+        let Some(said) = said.filter(|said| said.len() == now.len()) else {
+            return Ok(vec![UNKNOWN.to_owned(); now.len()]);
+        };
+        now.into_iter()
+            .zip(said)
+            .map(|(now, said)| {
+                let known = if self.sees(roles, &now)? { &now } else { "" };
+                Ok(if said == known {
+                    now
+                } else if said.is_empty() || (self.sees(roles, said)? && self.exists(said)?) {
+                    said.clone()
+                } else {
+                    UNKNOWN.to_owned()
+                })
+            })
+            .collect()
     }
 
     /// Whether `now` asks what was asked `then` (JD-179 D-08): the same
@@ -525,7 +627,7 @@ impl<'a> DocumentAnswers<'a> {
         if id != id_now {
             return Ok(false);
         }
-        let files = FileHistory::of(&self.store.conn, id)?;
+        let files = self.history(id)?;
         let file = files.file(path, revision);
         Ok(file.is_some() && file == files.file(path_now, revision_now))
     }
@@ -538,7 +640,7 @@ impl<'a> DocumentAnswers<'a> {
             return Ok(row.is_some_and(|row| row.archived_at.is_some()));
         };
         // One that moved to another document left this one too.
-        let Err(left) = FileHistory::of(conn, id)?.now(path, revision) else {
+        let Err(left) = self.history(id)?.now(path, revision) else {
             return Ok(false);
         };
         let files = db::files_of(conn, id)?;
@@ -792,12 +894,13 @@ impl<'a> DocumentAnswers<'a> {
     /// What the form of the file at `file` shows for each question: the
     /// answers of `accepted`, the set of theirs that an agent accepted, as
     /// they are; for the others, what the person has not sent yet
-    /// (`unsent`) over their last set, `last`.
+    /// (`unsent`) over their last set, `last`. `roles` are the person's.
     pub(super) fn shown(
         &self,
         file: Option<&str>,
         (last, accepted): (Option<&AnswerSet>, Option<&AnswerSet>),
         unsent: &[UnsentRow],
+        roles: &Roles,
     ) -> Result<Vec<FormQuestion>, Error> {
         self.questions_in(file)
             .map(|question| {
@@ -819,6 +922,7 @@ impl<'a> DocumentAnswers<'a> {
                     question: question.clone(),
                     shown: self.shows(question, given, comment.unwrap_or_default())?,
                     accepted: None,
+                    links: self.links_shown(&question.text, roles)?,
                 })
             })
             .collect()

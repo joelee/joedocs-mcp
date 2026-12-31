@@ -54,6 +54,7 @@ pub(super) fn send(
         answer: Some((*answer).to_owned()),
         comment: (*comment).to_owned(),
         at: i64::MAX,
+        links: None,
     };
     let base = store.answer_form(&user, &page)?.base;
     let changes = answers.iter().map(change).collect();
@@ -522,6 +523,7 @@ async fn no_tool_gives_an_answer_that_was_not_sent() {
             answer: Some("UNSENT-TEXT".into()),
             comment: "UNSENT-TEXT".into(),
             at: i64::MAX,
+            links: None,
         };
         let request = SaveAnswers {
             page,

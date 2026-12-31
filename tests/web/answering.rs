@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use joedocs::document::front_matter::Fields;
-use joedocs::store::{AnswersResponse, NewComment, NewFile};
+use joedocs::store::{AnswersResponse, NewComment, NewDocument, NewFile, Role};
 
 use super::answers::{
     ASKED, Browser, FEEDBACK, FORM, REVOKE, SECRET, SUBMIT, agent, asking, json_of, rewrite,
@@ -817,5 +817,74 @@ async fn a_form_follows_the_file_of_a_revision() -> TestResult<()> {
             .await?;
         assert_eq!(reply.status, 400, "revision {bad:?}");
     }
+    server.stop().await
+}
+
+/// JD-179 AMD02-REQ-02: a question's form says what its links lead to, and
+/// changes with it; and it never names what the person may not see.
+#[tokio::test]
+async fn a_form_says_what_its_links_lead_to() -> TestResult<()> {
+    let (server, passwords) = server_with_people().await?;
+    let carl = Browser::of(&server, "carl", &passwords[2]).await?;
+    let made = |project: &str, title: &str| NewDocument {
+        project: project.into(),
+        doc_type: Some("notes".into()),
+        title: title.into(),
+        content: "Body\n".into(),
+        multifile: true,
+        ..NewDocument::default()
+    };
+    {
+        let mut store = beside(&server)?;
+        store.add_project("secret", "SC", None)?;
+        store.create(&agent(), made("secret", "Hidden"))?;
+        let item = NewFile {
+            document_id: "SC-1".into(),
+            file: "item".into(),
+            content: "Text\n".into(),
+            ..NewFile::default()
+        };
+        store.create_file(&agent(), &item)?;
+        store.set_project_role("test", "secret", "carl", Some(Role::NoAccess))?;
+    }
+    rewrite(
+        &server,
+        "Like [[Guide]]? <!-- ua:D-1 -->\n\nOr ((SC-1/item))? <!-- ua:D-2 -->\n\nElse? <!-- ua:D-3 -->\n",
+    )?;
+    let html = page_of(&carl, PAGE).await?;
+    let links = |html: &str, id: &str| opening(question_form(html, id)).contains("data-links=");
+    assert!(links(&html, "D-1") && links(&html, "D-2") && !links(&html, "D-3"));
+    let of = |html: &str, id: &str, name: &str| {
+        let form = opening(question_form(html, id)).to_owned();
+        let value = form.split(&format!("{name}=\"")).nth(1).unwrap_or_default();
+        value.split('"').next().unwrap_or_default().to_owned()
+    };
+    let nowhere = of(&html, "D-1", "data-links");
+    assert_eq!(of(&html, "D-2", "data-links"), nowhere);
+    assert!(!html.contains("SC-1r"), "{html}");
+    let asked = of(&html, "D-1", "data-asked");
+    let place = of(&html, "D-1", "data-place");
+
+    beside(&server)?.create(&agent(), made("joedocs", "Guide"))?;
+    let html = page_of(&carl, PAGE).await?;
+    assert_ne!(of(&html, "D-1", "data-links"), nowhere);
+    assert_ne!(of(&html, "D-1", "data-asked"), asked);
+    assert_eq!(of(&html, "D-1", "data-place"), place);
+
+    // Saved with what an earlier page showed, it is looked at again.
+    let at = 1_793_000_000_000_i64;
+    let given =
+        serde_json::json!([{ "question": "D-1", "answer": "Yes", "at": at, "links": "[\"\"]" }]);
+    let form = carl.form().await?;
+    let (revision, base) = (form["revision"].to_string(), form["base"].to_string());
+    let answers = given.to_string();
+    let fields = [
+        ("revision", revision.as_str()),
+        ("base", base.as_str()),
+        ("answers", answers.as_str()),
+    ];
+    let reply = json_of(&carl.post(FORM, &fields).await?)?;
+    assert_eq!(reply["questions"][0]["from"], "previous", "{reply}");
+    assert_eq!(reply["questions"][0]["answer"], "Yes", "{reply}");
     server.stop().await
 }

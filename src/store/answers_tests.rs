@@ -105,20 +105,32 @@ fn change(id: &str, answer: Option<&str>, comment: &str) -> AnswerChange {
         comment: comment.into(),
         // Later than now is now.
         at: i64::MAX,
+        links: None,
     }
 }
 
-/// Saves answers of `who` to `page`, over their newest set.
+/// Saves answers of `who` to `page`, over their newest set. Without links
+/// of their own, those of the form as it is now go along, as a page that was
+/// just opened sends them.
 fn save_on(
     fx: &mut Fixture,
     who: &str,
     page: AnswerPage<'_>,
     changes: &[AnswerChange],
 ) -> Result<AnswerForm, Error> {
+    let mut changes = changes.to_vec();
+    if let Ok(now) = fx.store.answer_form(&user(fx, who), &page) {
+        for change in &mut changes {
+            let asked = now.questions.iter();
+            let asked = asked.filter(|q| q.question.id == change.question);
+            let links = asked.map(|q| q.links.clone()).next();
+            change.links = change.links.take().or(links);
+        }
+    }
     let request = SaveAnswers {
         base: form_of(fx, who, None).base,
         page,
-        changes: changes.to_vec(),
+        changes,
     };
     let request = if let Some(file) = page.file {
         SaveAnswers {
@@ -992,6 +1004,209 @@ fn unsent_answers_stay_with_their_file() {
     let at = page(&fx, Some("first"));
     let again = save_on(&mut fx, "wendy", at, &new).unwrap();
     assert_eq!(shown(&again, "S-1").answer, "no");
+}
+
+/// What can happen to what a question links to, between what a person sees
+/// and what they do next.
+type Meanwhile = (&'static str, fn(&mut Fixture));
+
+/// Another target, or one more or less: another question.
+const ELSEWHERE: [Meanwhile; 3] = [
+    ("a document made later", |fx| create(fx, "Guide", "Body\n")),
+    ("another document of that name", |fx| {
+        fx.store.rename(&actor(), "JD-2", "Old", None).unwrap();
+        create(fx, "Other", "Body\n");
+    }),
+    ("another file at its path", |fx| {
+        archive_one(fx);
+        add_file(fx, "JD-2", "items/one", "Another one\n");
+    }),
+];
+
+/// The same target, whatever it is called and wherever it is.
+const THE_SAME: [Meanwhile; 6] = [
+    ("nothing", |_| ()),
+    ("a new revision", |fx| {
+        add_file(fx, "JD-2", "items/two", "Text\n");
+    }),
+    ("the document renamed", |fx| {
+        fx.store.rename(&actor(), "JD-2", "Third", None).unwrap();
+    }),
+    ("the file renamed, with its links", |fx| {
+        let rewrite = RenameOptions {
+            rewrite_links: true,
+        };
+        let (from, to) = ("items/one", "items/first");
+        fx.store
+            .rename_file_with(&actor(), "JD-2", from, to, None, rewrite)
+            .unwrap();
+    }),
+    ("the file archived", archive_one),
+    ("the document archived", |fx| {
+        fx.store.archive(&actor(), "JD-2", "over").unwrap();
+    }),
+];
+
+fn archive_one(fx: &mut Fixture) {
+    let gone = fx
+        .store
+        .archive_file(&actor(), "JD-2", "items/one", None, None);
+    gone.unwrap();
+}
+
+/// JD-1 asks D-05, with a suggestion, and links to a document, to a file and
+/// to nothing yet.
+fn linking() -> Fixture {
+    let mut fx = asking();
+    create(&mut fx, "Other", "Body\n");
+    add_file(&mut fx, "JD-2", "items/one", "Text\n");
+    let linked = "Do [[Other]], ((JD-2/items/one)) and [[Guide]] go together? \
+                  <!-- ua:D-05 default:Always -->";
+    edit(&mut fx, BUILD, linked);
+    fx
+}
+
+/// The answer to `id` as a page that shows `form` sends it.
+fn given_on(form: &AnswerForm, id: &str, answer: &str) -> AnswerChange {
+    let asked = form.questions.iter().find(|q| q.question.id == id);
+    AnswerChange {
+        links: Some(asked.unwrap().links.clone()),
+        ..change(id, Some(answer), "")
+    }
+}
+
+/// JD-179 AMD02-AC-03: a question whose link leads elsewhere than on the
+/// page where it was answered is looked at again, with the answer kept.
+#[test]
+fn an_answer_is_to_the_links_that_its_page_showed() {
+    for (all, from) in [
+        (&ELSEWHERE[..], AnswerFrom::Previous),
+        (&THE_SAME[..], AnswerFrom::Own),
+    ] {
+        for (why, meanwhile) in all {
+            let mut fx = linking();
+            let (seen, at) = (form(&fx, "wendy"), page(&fx, None));
+            meanwhile(&mut fx);
+            let given = [given_on(&seen, "D-05", "Never")];
+            let kept = shown(&save_on(&mut fx, "wendy", at, &given).unwrap(), "D-05");
+            assert_eq!((kept.answer.as_str(), kept.from), ("Never", from), "{why}");
+            // Once they looked, it is theirs.
+            let (seen, at) = (form(&fx, "wendy"), page(&fx, None));
+            let given = [given_on(&seen, "D-05", "Never")];
+            let kept = shown(&save_on(&mut fx, "wendy", at, &given).unwrap(), "D-05");
+            assert_eq!(kept.from, AnswerFrom::Own, "{why}, looked at");
+        }
+    }
+}
+
+/// JD-179 AMD02-D-04: an answer that does not say what its page showed, or
+/// says what cannot be, is one to a question that changed; and saying it
+/// tells nobody what they may not see.
+#[test]
+fn an_answer_that_cannot_say_its_links_is_looked_at_again() {
+    let mut fx = linking();
+    fx.store
+        .add_project("secret", "SC", Some("Secret"))
+        .unwrap();
+    fx.store
+        .set_project_role("alice", "secret", "wendy", Some(Role::NoAccess))
+        .unwrap();
+    let hidden = NewDocument {
+        project: "secret".into(),
+        multifile: true,
+        front_matter: fields(json!({"planner_model": "unknown"})),
+        ..new_doc("Hidden")
+    };
+    fx.store.create(&actor(), hidden).unwrap();
+    edit(&mut fx, "[[Guide]]", "((SC-1/items/one))");
+    let save = |fx: &mut Fixture, links: Option<Vec<String>>| {
+        let given = AnswerChange {
+            links,
+            ..change("D-05", Some("Never"), "")
+        };
+        let request = SaveAnswers {
+            page: page(fx, None),
+            base: 0,
+            changes: vec![given],
+        };
+        let by = person(fx, "wendy");
+        shown(&fx.store.save_answers(&by, &request).unwrap(), "D-05")
+    };
+    let of = |fx: &Fixture, who: &str| {
+        let form = form(fx, who);
+        let asked = form.questions.iter().find(|q| q.question.id == "D-05");
+        asked.unwrap().links.clone()
+    };
+    let seen = of(&fx, "wendy");
+    assert_eq!(seen[0], "JD-2");
+    assert_eq!(seen[2], "");
+    let with = |i: usize, link: &str| {
+        let mut links = seen.clone();
+        links[i] = link.to_owned();
+        Some(links)
+    };
+    for links in [
+        None,
+        Some(Vec::new()),
+        Some(seen[..2].to_vec()),
+        with(0, "JD-1"),
+        with(0, "JD-99"),
+        with(0, "nonsense"),
+        with(1, "JD-2r2/items/two"),
+        with(1, "JD-2r1/items/one"),
+        with(2, "SC-1"),
+        with(2, "SC-1r2/items/one"),
+    ] {
+        let kept = save(&mut fx, links.clone());
+        assert_eq!(kept.from, AnswerFrom::Previous, "{links:?}");
+        assert_eq!(kept.answer, "Never");
+    }
+    assert_eq!(save(&mut fx, Some(seen.clone())).from, AnswerFrom::Own);
+
+    // What the link leads to now, wendy may not see. alice may.
+    add_file(&mut fx, "SC-1", "items/one", "Text\n");
+    assert_eq!(of(&fx, "wendy"), seen);
+    assert_eq!(of(&fx, "alice")[2], "SC-1r2/items/one");
+    let kept = save(&mut fx, Some(seen.clone()));
+    assert_eq!(kept.from, AnswerFrom::Own, "nothing they can see changed");
+    let told = save(&mut fx, with(2, "SC-1r2/items/one"));
+    assert_eq!(told.from, AnswerFrom::Previous, "a guess is not confirmed");
+}
+
+/// JD-179 AMD02-AC-04: the check before sending covers what each link leads
+/// to, also of a question whose suggestion nobody touched.
+#[test]
+fn a_link_that_changes_after_the_check_stops_the_sending() {
+    let checked = |meanwhile: fn(&mut Fixture)| {
+        let mut fx = linking();
+        answer(&mut fx, "wendy", &[("D-02", "On the icon")]);
+        let (state, at) = (form(&fx, "wendy").state, page(&fx, None));
+        meanwhile(&mut fx);
+        (fx, state, at)
+    };
+    let send = |fx: &mut Fixture, page: AnswerPage<'_>, state: &str| {
+        let by = person(fx, "wendy");
+        let request = SendAnswers {
+            page,
+            state,
+            feedback: false,
+        };
+        fx.store.send_answers(&by, &request)
+    };
+    for (why, meanwhile) in ELSEWHERE {
+        let (mut fx, state, at) = checked(meanwhile);
+        let error = refused(&mut fx, |fx| send(fx, at, &state));
+        assert!(conflicts(&error, None), "{why}: {error:?}");
+    }
+    for (why, meanwhile) in THE_SAME {
+        let (mut fx, state, at) = checked(meanwhile);
+        if why == "the file renamed, with its links" {
+            // The words of the question changed, so it is checked again.
+            assert_ne!(form(&fx, "wendy").state, state);
+            continue;
+        }
+        assert!(send(&mut fx, at, &state).is_ok(), "{why}");
+    }
 }
 
 /// JD-179 AMD02-D-02: a form says which file it is of: the same under every

@@ -842,6 +842,9 @@ struct QuestionView<'a> {
     required: bool,
     /// Changes with what the form asks.
     asked: String,
+    /// [`FormQuestion::links`] as JSON, which the page's script sends back
+    /// with an answer; `None` for a question without links.
+    links: Option<String>,
     /// Where the answer filled in comes from. One the person emptied is
     /// none.
     from: AnswerFrom,
@@ -924,6 +927,7 @@ impl<'a> QuestionView<'a> {
             kind: question.kind.name(),
             required: question.required,
             asked: fingerprint(asked),
+            links: (!asked.links.is_empty()).then(|| serde_json::json!(asked.links).to_string()),
             from: if empty {
                 AnswerFrom::Nothing
             } else {
@@ -1058,7 +1062,8 @@ fn choices_of(kind: &Kind) -> Vec<&str> {
     }
 }
 
-/// Changes with what the form of `asked` asks, and not with its answer.
+/// Changes with what the form of `asked` asks, what its links lead to
+/// included, and not with its answer.
 fn fingerprint(asked: &FormQuestion) -> String {
     let question = &asked.question;
     let asks = serde_json::json!([
@@ -1067,6 +1072,7 @@ fn fingerprint(asked: &FormQuestion) -> String {
         question.kind.choices(),
         question.suggestion,
         question.required,
+        asked.links,
     ]);
     crate::auth::hex(&Sha256::digest(asks.to_string().as_bytes())[..8])
 }

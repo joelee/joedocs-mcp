@@ -79,6 +79,10 @@ struct GivenIn {
     /// When it was given, in milliseconds by the server's clock, which the
     /// form tells (`now`): browsers' own differ (AMD01-D-06).
     at: i64,
+    /// `data-links` of the question's form then, as it is (AMD02-D-04);
+    /// left out for a question without links.
+    #[serde(default)]
+    links: Option<String>,
 }
 
 /// `POST /admin/documents/{id}/answers` with `file`, the `revision` the
@@ -104,6 +108,9 @@ fn save(
                 answer: given.answer,
                 comment: given.comment,
                 at: given.at,
+                links: given
+                    .links
+                    .and_then(|links| serde_json::from_str(&links).ok()),
             })
             .collect(),
     };
