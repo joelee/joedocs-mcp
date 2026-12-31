@@ -1,8 +1,8 @@
 //! Questions to answer (JD-179), for `scratch_seed.rs`: a document with
 //! every kind of question, one whose questions stand in its other files, a
-//! plan that asks for an approval as well, and one with answers in each of
-//! the places they can stand. The person of `approver.rs` gives the answers
-//! through the pages' routes.
+//! plan that asks for an approval as well, one with answers in each of the
+//! places they can stand, and one with answers to finish later. The person
+//! of `approver.rs` gives the answers through the pages' routes.
 
 use serde_json::json;
 
@@ -41,6 +41,35 @@ pub(crate) async fn questions(client: &Client, person: &mut Approver) -> Result<
     say(&format!(
         "questions: {every} has every kind, {files} asks in two other files, {both} asks for an approval too, and {sets} has answers of {} in each status",
         person.name
+    ))?;
+    finish_later(client, person).await
+}
+
+/// Answers that are not finished (JD-179 AMD01). In the main file an agent
+/// accepted feedback that left a needed question open, so the person can
+/// answer the rest. In the other, a question changed after its answer, which
+/// was then sent again unconfirmed, beside a suggestion.
+pub(crate) async fn finish_later(client: &Client, person: &mut Approver) -> Result<()> {
+    let intro = "# Answers to finish later sample\n\nAn agent accepted the feedback on this file, which left a needed question open. The answers to the other file hold one from before its question changed, and a suggestion: see the **Comments** tab.\n\n";
+    let title = "Answers to finish later sample";
+    let (id, _) = note(client, title, &format!("{intro}{TWO}")).await?;
+    let text = "How often do we clean up? <!-- ua:Q-1 select:Daily,Weekly,Monthly default:Weekly -->\n\nDo we tell everyone first? <!-- ua:Q-2 yesno default:yes -->\n\nWho does it? <!-- ua:Q-3 required -->\n";
+    add_text_file(client, &id, "changed", text).await?;
+
+    let one = [("Q-1", "Green", "The same green as the icon.")];
+    person.answer(&id, "", &one, "feedback").await?;
+    let accept = json!({ "comment_id": format!("{id}-1"), "response": "accept" });
+    call(client, "respond_to_answers", accept).await?;
+
+    let both = [("Q-1", "Monthly", ""), ("Q-3", "Whoever is on call", "")];
+    person.answer(&id, "changed", &both, "submit").await?;
+    let args = json!({ "document_id": id, "file": "changed", "expected_revision": 2,
+        "edits": [{ "old": "do we clean up", "new": "do we check the backups" }], "summary": "Ask about the backups" });
+    call(client, "edit_document", args).await?;
+    let again = [("Q-3", "Whoever is on call, in turns", "")];
+    person.answer(&id, "changed", &again, "feedback").await?;
+    say(&format!(
+        "questions: {id} has accepted feedback with a needed question open, and in `changed` an old answer beside a suggestion"
     ))
 }
 

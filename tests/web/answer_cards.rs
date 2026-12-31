@@ -108,7 +108,7 @@ async fn a_set_says_where_it_stands_and_has_the_buttons_that_work() -> TestResul
     let own = page_of(&carl, TAB).await?;
     assert_eq!(
         status(&own, 2),
-        "Feedback Not complete: some needed questions have no answer."
+        "Feedback Not complete: some questions are still open."
     );
     assert_eq!(actions(&own, 2), "Add feedback Revoke and amend");
     carl.save(&[("D-2", Some("yes"), "", 0)]).await?;

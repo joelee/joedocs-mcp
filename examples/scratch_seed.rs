@@ -36,8 +36,8 @@
 //! this page".
 //!
 //! Then questions to answer (JD-179): a note with every kind, one that asks
-//! in its other files, a plan that asks for an approval too, and a note with
-//! the user's answers in every status.
+//! in its other files, a plan that asks for an approval too, a note with
+//! the user's answers in every status, and one with answers to finish later.
 //!
 //! `SCRATCH_ONLY=links` writes only the link map's documents,
 //! `SCRATCH_ONLY=comments` only the comments' document,
@@ -45,8 +45,9 @@
 //! `SCRATCH_ONLY=briefs` only the brief, `SCRATCH_ONLY=approvals` only
 //! the approvals' documents, the note with every heading level and the
 //! questions, `SCRATCH_ONLY=requests` only the last three of the approvals'
-//! documents, and `SCRATCH_ONLY=questions` only the questions, to add them
-//! to a store seeded before they existed.
+//! documents, `SCRATCH_ONLY=questions` only the questions, and
+//! `SCRATCH_ONLY=finish` only the last of those, to add them to a store
+//! seeded before they existed.
 
 use std::error::Error;
 use std::io::Write as _;
@@ -138,6 +139,9 @@ async fn main() -> Result<()> {
     }
     if only == "questions" {
         questions::questions(&client, &mut person(server).await?).await?;
+    }
+    if only == "finish" {
+        questions::finish_later(&client, &mut person(server).await?).await?;
     }
 
     client.cancel().await?;

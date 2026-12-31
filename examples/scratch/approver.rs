@@ -87,10 +87,11 @@ impl Approver {
         given: &[(&str, &str, &str)],
         how: &str,
     ) -> Result<()> {
+        let at = u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?;
         let given: Vec<Value> = given
             .iter()
             .map(|(question, answer, comment)| {
-                json!({ "question": question, "answer": answer, "comment": comment, "ago": 0 })
+                json!({ "question": question, "answer": answer, "comment": comment, "at": at })
             })
             .collect();
         let given = Value::from(given).to_string();

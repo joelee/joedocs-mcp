@@ -194,7 +194,7 @@ When the file or the request changed since the page was opened, both answers are
 | `GET /admin/documents/{id}/answers` | The person's form for `file` (the main file without one) as it is now: each question, what is filled in, and where that comes from. `now` is the server's time, in milliseconds | `admin:web.answers`, only when refused |
 | `POST /admin/documents/{id}/answers` | Keeps `answers`, a JSON list of `question`, `answer`, `comment` and `at` (when it was given, in milliseconds by the server's clock, which the page works out from `now`; without `answer`, only the comment changes). `revision` is the one the page shows, and `base` the form's | `admin:answers.save`, only when refused |
 | `POST /admin/documents/{id}/answers/submit` | Sends the answers. `state` is the form's, as the check before sending showed it | `admin:answers.submit` |
-| `POST /admin/documents/{id}/answers/feedback` | Sends them as feedback, with needed questions left open | `admin:answers.feedback` |
+| `POST /admin/documents/{id}/answers/feedback` | Sends them as feedback, with what is open left open | `admin:answers.feedback` |
 | `POST /admin/documents/{id}/answers/{n}/revoke` | Takes back the person's own answers in comment `n`, then shows the file they answer, or the comment when that file has left the document | `admin:answers.revoke` |
 
 All but the last are for the page's script and reply in JSON, a refusal too: `{"error": {"code", "message"}}`. A form's reply also has `parts`, the HTML of what the page shows of it, which the script puts in place. These replies are the page's own, and not a stable interface. Submitting is refused with `400 invalid_argument` while a needed question is open, or while one that changed since it was answered was not looked at again. When a question or an answer changed since the check, sending is refused with `409 conflict` and nothing is sent. So is saving or sending while sent answers stand; they are revoked first, which an agent's accepting them prevents. So is a change to an accepted answer, while its question is the same. A save that holds one answer its question does not take is refused whole. An answer given earlier than the one kept, in another browser, changes nothing, however long it was on its way; a time later than now counts as now. An admin token's session is refused with `403 user_required`, and a lower role with `403 role_required`. The audit rows name the document, and never hold a question or an answer.
@@ -204,7 +204,7 @@ All but the last are for the page's script and reply in JSON, a refusal too: `{"
 | It says | When | What the sender can do | An admin may remove it |
 | --- | --- | --- | --- |
 | **Submitted** | They wait for the agent | Revoke and amend | No |
-| **Feedback** | They were sent with needed questions left open | Revoke and amend | No |
+| **Feedback** | They were sent with questions left open: a needed one without an answer, or a changed one not looked at again | Revoke and amend | No |
 | **Returned** | An agent asks something about them; the question is shown | Revoke and amend | No |
 | **Accepted** | An agent works with them. It says who accepted them and when | Answer what they left open, if a needed question is among it | No |
 | **Outdated** | A question changed or was added since, or the person sent newer answers. It says which. Accepted answers give way only to newer accepted ones | | Only if no agent had accepted them |

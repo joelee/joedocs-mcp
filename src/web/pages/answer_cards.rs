@@ -81,7 +81,7 @@ impl Card {
         let says = |words: &str| Why::Says(words.to_owned());
         let why = match set.status {
             AnswerStatus::Submitted => says("Waits for the agent."),
-            AnswerStatus::Feedback => says("Not complete: some needed questions have no answer."),
+            AnswerStatus::Feedback => says("Not complete: some questions are still open."),
             AnswerStatus::Accepted => Why::Says(row.accepted.as_ref().map(on).unwrap_or_default()),
             AnswerStatus::Returned => match &row.returned {
                 Some((by, question)) => Why::Asks {
