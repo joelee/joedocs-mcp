@@ -719,6 +719,106 @@ async fn another_tab_answers_and_sends(page: &Page) -> TestResult<()> {
     ensure(again.is_empty(), || format!("after a reload: {again}"))
 }
 
+/// Three questions, the second needed.
+const THREE: &str = "Which one? <!-- ua:D-1 select:Red,Green default:Green -->\n\nWhat else? <!-- ua:D-2 required -->\n\nWhere? <!-- ua:D-3 -->\n";
+
+/// Opens a new document, sends Red for `D-1` as feedback, and has an agent
+/// accept it, of which the open page does not know. Gives the document's ID.
+async fn accepted_behind_the_page(page: &Page) -> TestResult<String> {
+    let s = &page.session;
+    let id = page.server.new_document("Asks", THREE).await?;
+    open_document(page, &id).await?;
+    open_by_pointer(s, "D-1").await?;
+    choose(s, "Red").await?;
+    point(s, "[data-ua-bar] [data-ua-act=check]").await?;
+    wait_words(s, "[data-ua-check]", "Your answers (1)").await?;
+    point(s, "[data-ua-check] [data-ua-act=feedback]").await?;
+    wait_words(s, "[data-ua-top]", "You sent feedback as").await?;
+    page.server
+        .mcp(
+            "respond_to_answers",
+            json!({ "comment_id": format!("{id}-1"), "response": "accept" }),
+        )
+        .await?;
+    Ok(id)
+}
+
+/// Changes `D-1` to Green, and gives `D-2`, in one go.
+const CHANGE_BOTH: &str = "
+document.querySelector('[data-ua-form=\"D-1\"] [value=Green]').click();
+const field = document.querySelector('[data-ua-form=\"D-2\"] [name=text]');
+field.value = 'Tea';
+field.dispatchEvent(new Event('input', { bubbles: true }));";
+
+/// JD-179 AMD01-AC-02 and AC-03: an agent accepts feedback while the page
+/// is open. The accepted answer stays, a change to it is left out and said
+/// so, and the rest is saved, answered and sent. So after a reload.
+async fn accepted_answers_stay_and_the_rest_goes_on(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    sign_in_as_a_user(page).await?;
+    let notice = "An agent accepted your answer to D-1 before a change to it was saved";
+    let id = accepted_behind_the_page(page).await?;
+    s.run(CHANGE_BOTH, &[]).await?;
+    wait_words(s, ".doc-head [role=status]", notice).await?;
+    wait_words(s, ".markdown [data-ua=\"D-1\"]", "Accepted: Red").await?;
+    wait_words(s, ".markdown [data-ua=\"D-2\"]", "✓ Tea").await?;
+    wait_saved(s).await?;
+    wait_words(s, "[data-ua-tally]", "2 of 3").await?;
+    wait_words(s, "[data-ua-top]", "nothing needed is open any more").await?;
+
+    // The panel shows it without a field, and goes on past it.
+    open_by_pointer(s, "D-1").await?;
+    let shown = words(s, &in_form(".ua-sealed")).await?;
+    ensure(
+        shown.starts_with(&format!("Accepted in {id}-1 Red")),
+        || format!("the panel says {shown:?}"),
+    )?;
+    next(s).await?;
+    wait_open(s, "D-2").await?;
+    point(s, "[data-ua-bar] [data-ua-act=back]").await?;
+    wait_open(s, "D-2").await?;
+    point(s, "[data-ua-act=unanswered]").await?;
+    wait_open(s, "D-3").await?;
+    next(s).await?;
+    s.wait_for(
+        "the check before sending",
+        "return document.querySelector('[data-ua-check]').open;",
+        WAIT,
+    )
+    .await?;
+    let check = words(s, "[data-ua-check]").await?;
+    for said in [
+        "Your answers (1)",
+        "Left without an answer (1)",
+        "Accepted already (1)",
+    ] {
+        ensure(check.contains(said), || format!("no {said:?} in {check}"))?;
+    }
+    point(s, "[data-ua-check] [type=submit]").await?;
+    wait_words(s, "[data-ua-top]", "You submitted your answers as").await?;
+    let sent = last_sent(page, &id).await?;
+    let said = &sent["answers"]["questions"];
+    ensure(
+        said[0]["answer"] == "Red"
+            && said[0]["accepted_in"] == json!(format!("{id}-1"))
+            && said[1]["answer"] == "Tea"
+            && said[1].get("accepted_in").is_none(),
+        || format!("sent {sent}"),
+    )?;
+
+    // What the browser kept for an accepted answer while the server was
+    // away does not come back with the page.
+    let id = accepted_behind_the_page(page).await?;
+    s.run(OFFLINE, &[]).await?;
+    s.run(CHANGE_BOTH, &[]).await?;
+    wait_words(s, "[data-ua-unsaved]", "not saved").await?;
+    open_document(page, &id).await?;
+    wait_words(s, ".doc-head [role=status]", notice).await?;
+    wait_words(s, ".markdown [data-ua=\"D-1\"]", "Accepted: Red").await?;
+    wait_words(s, ".markdown [data-ua=\"D-2\"]", "✓ Tea").await?;
+    wait_saved(s).await
+}
+
 /// Answers the next request that saves with a refusal of answer `D-2`.
 const REFUSE: &str = "
 const real = window.fetch;
@@ -1082,6 +1182,12 @@ in_both!(
     firefox_another_tab_answers_and_sends,
     "answers-tabs",
     another_tab_answers_and_sends
+);
+in_both!(
+    chrome_accepted_answers_stay_and_the_rest_goes_on,
+    firefox_accepted_answers_stay_and_the_rest_goes_on,
+    "answers-accepted",
+    accepted_answers_stay_and_the_rest_goes_on
 );
 in_both!(
     chrome_a_refused_answer_and_a_late_reply,

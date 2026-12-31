@@ -109,6 +109,37 @@ async fn the_light_follows_the_answers(page: &Page) -> TestResult<()> {
     wait_card(s, &id, both).await
 }
 
+/// JD-179 AMD01-AC-02: an agent accepts feedback that left a needed question
+/// open. The light stays until the rest is sent.
+async fn the_light_waits_for_the_rest(page: &Page) -> TestResult<()> {
+    let id = page.server.new_document("Choices", TWO).await?;
+    sign_in_as_a_user(page).await?;
+    page.goto("/admin/board").await?;
+    let s = &page.session;
+    let given = |id: &str, answer: &str| {
+        json!([{ "question": id, "answer": answer, "comment": "", "ago": 0 }]).to_string()
+    };
+    elsewhere(s, &id, "", json!({ "answers": given("D-1", "Red") })).await?;
+    let sent = elsewhere(s, &id, "/feedback", json!({})).await?;
+    ensure(sent == json!(200), || format!("the feedback: {sent}"))?;
+    let accept = |comment: &str| json!({ "comment_id": comment, "response": "accept" });
+    let respond = "respond_to_answers";
+    page.server.mcp(respond, accept(&format!("{id}-1"))).await?;
+    let open = json!({ "classes": ASKS, "says": "? 1 question still open", "lit": "1" });
+    page.goto("/admin/board").await?;
+    wait_card(s, &id, open).await?;
+    mark(s, &id).await?;
+
+    elsewhere(s, &id, "", json!({ "answers": given("D-2", "Tea") })).await?;
+    let sent = elsewhere(s, &id, "/submit", json!({})).await?;
+    ensure(sent == json!(200), || format!("the submit: {sent}"))?;
+    let dark = json!({ "classes": "bcard", "says": "", "lit": "", "same": true });
+    wait_card(s, &id, dark.clone()).await?;
+    page.server.mcp(respond, accept(&format!("{id}-2"))).await?;
+    page.goto("/admin/board").await?;
+    wait_card(s, &id, json!({ "classes": "bcard", "says": "" })).await
+}
+
 /// A refresh moves a card as the same element, which keeps the focus, says
 /// what changed, and waits while the Board is paused.
 async fn a_refresh_keeps_the_cards(page: &Page) -> TestResult<()> {
@@ -297,6 +328,12 @@ async fn a_cards_menu_and_its_preview(page: &Page) -> TestResult<()> {
     wait_words(s, &question, "? 2 questions for you").await
 }
 
+in_both!(
+    chrome_the_light_waits_for_the_rest,
+    firefox_the_light_waits_for_the_rest,
+    "lights-rest",
+    the_light_waits_for_the_rest
+);
 in_both!(
     chrome_the_light_follows_the_answers,
     firefox_the_light_follows_the_answers,

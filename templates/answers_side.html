@@ -1,4 +1,4 @@
-<div class="ua-side" data-ua-side>{% if view.started || view.locked %}
+<div class="ua-side" data-ua-side>{% if view.started || view.locked || view.has_accepted() %}
     <section aria-labelledby="ua-side-heading">
       <details class="side-fold" data-fold="answers" open><summary><h2 id="ua-side-heading">User response</h2></summary>
       {% if let Some(sent) = view.sent %}<p class="ua-side-state"><span class="badge ua-cap {{ sent.capsule.class }}">{{ sent.capsule.word }}</span> <a href="{{ sent.href }}">{{ sent.id }}</a></p>{% endif %}

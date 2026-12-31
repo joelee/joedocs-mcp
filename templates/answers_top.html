@@ -17,6 +17,8 @@
 You submitted your answers as <a href="{{ sent.href }}">{{ sent.id }}</a>{{ since }}</span> <button type="button" class="secondary" commandfor="ua-revoke" command="show-modal">Amend answers</button>
 {%- when Mine::Accepted { by, since, reply } -%}
 {{ by }} accepted your answers in <a href="{{ sent.href }}">{{ sent.id }}</a>{{ since }}</span> <a class="button secondary" href="{{ reply }}">Add feedback</a>
+{%- when Mine::InPart { by, accepted, open, first } -%}
+{{ by }} accepted your answers in <a href="{{ sent.href }}">{{ sent.id }}</a>: {{ accepted }} accepted, {% if let Some(first) = first %}{{ open }} still open.</span> <button type="button" class="secondary" data-ua-act="open" data-ua-id="{{ first }}">Continue</button>{% else %}nothing needed is open any more.</span> <button type="button" class="secondary" data-ua-act="check">Submit answers</button>{% endif %}
 {%- when Mine::Returned { by, question } -%}
 {{ by }} asks about your answers in <a href="{{ sent.href }}">{{ sent.id }}</a>: <strong>{{ question }}</strong></span> <button type="button" class="secondary" commandfor="ua-revoke" command="show-modal">Amend answers</button>
 {%- when Mine::Feedback { open, first } -%}

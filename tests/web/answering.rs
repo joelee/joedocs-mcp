@@ -348,6 +348,112 @@ async fn sent_answers_are_read_only_and_say_where_they_stand() -> TestResult<()>
     server.stop().await
 }
 
+/// JD-179 AMD01-AC-02 and AC-03: what an agent accepted stands there as it
+/// is, and the page goes on with the rest.
+#[tokio::test]
+async fn accepted_feedback_goes_on_with_what_is_open() -> TestResult<()> {
+    let (server, passwords) = server_with_people().await?;
+    let carl = Browser::of(&server, "carl", &passwords[2]).await?;
+    let rita = Browser::of(&server, "rita", &passwords[1]).await?;
+    carl.save(&[("D-1", Some("Red"), "Not too bright.", 0)])
+        .await?;
+    carl.send(FEEDBACK).await?;
+    beside(&server)?.respond_to_answers(&agent(), "JD-1-1", AnswersResponse::Accept)?;
+
+    let html = page_of(&carl, PAGE).await?;
+    assert_eq!(html_problems(&html), Vec::<String>::new());
+    assert_eq!(repeated_ids(&html), Vec::<String>::new());
+    assert_eq!(
+        top(&html),
+        "Accepted mm-claude accepted your answers in JD-1-1 : 1 accepted, 1 still open. Continue"
+    );
+    assert!(
+        element(&html, "data-ua-top").contains("data-ua-id=\"D-2\""),
+        "{html}"
+    );
+    assert_eq!(words(button(&html, "D-1")), "Accepted: Red");
+    assert_eq!(words(button(&html, "D-2")), "Answer");
+    assert_eq!(words(button(&html, "D-3")), "Answer");
+    let colour = question_form(&html, "D-1");
+    assert_eq!(
+        words(colour),
+        "Question 1 of 5 D-1 × Which colour? Accepted in JD-1-1 Red Comment: Not too bright. \
+         Accepted answers stay as they are until the agent changes the questions. Next"
+    );
+    assert!(!colour.contains("<input") && !colour.contains("<textarea"));
+    assert!(colour.contains("href=\"/admin/documents/JD-1/comments#c1\""));
+    // Previous and Next lead to the open ones only.
+    assert!(!question_form(&html, "D-2").contains("data-ua-act=\"previous\""));
+    assert!(question_form(&html, "D-3").contains("data-ua-act=\"previous\""));
+    assert_eq!(
+        words(element(&html, "data-ua-side")),
+        "User response Accepted JD-1-1 D-1 Red, accepted D-2 needed D-3 open D-4 open D-5 open"
+    );
+    let bar = element(&html, "data-ua-bar");
+    assert!(opening(bar).contains(" hidden"), "nothing new to send");
+    let accepted = element(&html, "class=\"ua-group ua-group-accepted\"");
+    assert_eq!(
+        words(accepted),
+        "Accepted already (1) These stay as they are, and are sent along with the others. \
+         D-1 Which colour? Red Comment: Not too bright."
+    );
+    assert!(!element(&html, "data-ua-check").contains("Your answers ("));
+
+    let given = [("D-2", Some("no"), "", 0), ("D-3", Some("45"), "", 0)];
+    let saved = json_of(&carl.save(&given).await?)?;
+    let parts = saved["parts"].as_str().ok_or("no parts")?;
+    assert_eq!(
+        top(parts),
+        "Accepted mm-claude accepted your answers in JD-1-1 : 1 accepted, nothing needed is \
+         open any more. Submit answers"
+    );
+    let bar = element(parts, "data-ua-bar");
+    assert!(!opening(bar).contains(" hidden"), "{bar}");
+    assert!(words(bar).contains("Answered: 3 of 5"), "{bar}");
+
+    carl.send(SUBMIT).await?;
+    let html = page_of(&carl, PAGE).await?;
+    assert_eq!(
+        top(&html),
+        "Submitted You submitted your answers as JD-1-2 , at revision 2. Amend answers"
+    );
+    assert_eq!(words(button(&html, "D-1")), "Accepted: Red");
+    assert_eq!(words(button(&html, "D-2")), "Sent: No");
+    // Amending takes the second set back, and nothing in the first.
+    let colour = question_form(&html, "D-1");
+    assert!(words(colour).contains("Accepted in JD-1-1"), "{colour}");
+    assert!(!colour.contains("Amend answers"), "{colour}");
+    let phones = question_form(&html, "D-2");
+    assert!(words(phones).contains("Submitted in JD-1-2"), "{phones}");
+    assert!(phones.contains("Amend answers"), "{phones}");
+    // A reader sees the answer rather than the suggestion it replaced, and
+    // the newest set.
+    let read = page_of(&rita, PAGE).await?;
+    assert_eq!(words(element(&read, "id=\"q-D-1\"")), "Answered: Red");
+    assert_eq!(words(element(&read, "id=\"q-D-3\"")), "Answered: 45");
+    assert_eq!(
+        top(&read),
+        "Submitted carl answered these questions in JD-1-2 ."
+    );
+    let asks = AnswersResponse::Return("D-3: working days?");
+    beside(&server)?.respond_to_answers(&agent(), "JD-1-2", asks)?;
+    assert_eq!(
+        top(&page_of(&rita, PAGE).await?),
+        "Returned mm-claude asks about the answers of carl in JD-1-2 : D-3: working days?"
+    );
+
+    beside(&server)?.respond_to_answers(&agent(), "JD-1-2", AnswersResponse::Accept)?;
+    let html = page_of(&carl, PAGE).await?;
+    assert_eq!(
+        top(&html),
+        "Accepted mm-claude accepted your answers in JD-1-2 , at revision 2. Add feedback"
+    );
+    assert_eq!(words(button(&html, "D-2")), "Accepted: No");
+    let colour = words(question_form(&html, "D-1"));
+    assert!(colour.contains("Accepted in JD-1-1"), "{colour}");
+    server.stop().await
+}
+
 #[tokio::test]
 async fn a_question_that_changed_asks_for_another_look() -> TestResult<()> {
     let (server, passwords) = server_with_people().await?;

@@ -30,6 +30,9 @@
   const formOf = (id) => named(parts, "data-ua-form", id);
   const buttonOf = (id) => named(page(), "data-ua", id);
   const locked = () => "locked" in parts.dataset;
+  // Whether an agent accepted the answer in `form`, which then stays as it
+  // is while other questions are open.
+  const isAccepted = (form) => "accepted" in form.dataset;
   // The questions in the order of the text.
   let order = [...parts.querySelectorAll("[data-ua-form]")].map((form) => form.dataset.uaForm);
   const forms = () => order.map(formOf).filter(Boolean);
@@ -154,7 +157,7 @@
   const paintWord = () => {
     const form = open && formOf(open);
     const saved = form?.querySelector("[data-ua-saved]");
-    if (saved && !locked()) {
+    if (saved && !locked() && !isAccepted(form)) {
       const refused = unsaved[open]?.refused;
       saved.textContent = refused ? `Not saved: ${refused}` : word;
       saved.classList.toggle("ua-trouble", Boolean(refused) || trouble);
@@ -354,8 +357,16 @@
         } else {
           failed(error);
           if (error.status === 409) {
-            // Another window sent its answers: show what is there now.
-            load().catch(refusal);
+            // Another window sent its answers, or an agent accepted one of
+            // these: show what is there now, and save what can still be.
+            const before = waiting().length;
+            load()
+              .then(() => {
+                if (waiting().length && waiting().length < before) {
+                  return flush();
+                }
+              })
+              .catch(refusal);
           }
           return false;
         }
@@ -489,7 +500,8 @@
     for (const form of fresh) {
       const id = form.dataset.uaForm;
       const now = formOf(id);
-      if (now && now.dataset.asked === form.dataset.asked && !locked() && !wasLocked) {
+      const isSealed = locked() || wasLocked || isAccepted(form) || (now && isAccepted(now));
+      if (now && now.dataset.asked === form.dataset.asked && !isSealed) {
         sync(now, form);
         continue;
       }
@@ -546,6 +558,7 @@
       // The server has a whole set that is newer than these.
       lost(fresh.dataset.sent);
     }
+    leaveAccepted([...fresh.querySelectorAll("[data-ua-form]")]);
     for (const { name } of [...parts.attributes]) {
       if (name !== "class" && !fresh.hasAttribute(name)) {
         parts.removeAttribute(name);
@@ -609,6 +622,16 @@
     const gone = waiting().join(", ");
     settle(Object.entries(unsaved));
     tell(`${sent || "Another set of answers"} was sent from another window before this one could save its answers to ${gone}. They are left out.`);
+  };
+
+  // An agent accepted some answers of `all`, the forms, before what the
+  // person changed in them was saved: the accepted ones stay.
+  const leaveAccepted = (all) => {
+    const late = all.filter(isAccepted).map((form) => form.dataset.uaForm).filter((id) => id in unsaved);
+    if (late.length) {
+      settle(late.map((id) => [id, unsaved[id]]));
+      tell(`An agent accepted your ${late.length === 1 ? "answer" : "answers"} to ${late.join(", ")} before a change to ${late.length === 1 ? "it" : "them"} was saved. The accepted ${late.length === 1 ? "answer stays" : "answers stay"}.`);
+    }
   };
 
   // --- Opening and closing ------------------------------------------------
@@ -699,11 +722,16 @@
       button?.focus({ preventScroll: true });
     }
   };
-  // The question `n` places on from the open one.
-  const step = (n) => {
+  // The questions Previous and Next lead to: not the accepted ones, while
+  // others can still be answered.
+  const free = () => forms().filter((form) => !isAccepted(form)).map((form) => form.dataset.uaForm);
+  // The one after the open question, or before it when `n` is negative.
+  const beside = (n) => {
     const from = open ? order.indexOf(open) : n > 0 ? -1 : order.length;
-    show(order[Math.max(0, Math.min(order.length - 1, from + n))]);
+    const that = free().filter((id) => (n > 0 ? order.indexOf(id) > from : order.indexOf(id) < from));
+    return n > 0 ? that[0] : that.at(-1);
   };
+  const step = (n) => show(beside(n) || open);
   const nextUnanswered = () => {
     const left = forms().filter((form) => !("given" in form.dataset)).map((form) => form.dataset.uaForm);
     const next = left.find((id) => order.indexOf(id) > order.indexOf(open)) || left[0];
@@ -713,7 +741,7 @@
   };
   // Next: what is filled in is the person's answer now, a suggestion too.
   const goOn = (form) => {
-    const last = form.dataset.uaForm === order.at(-1);
+    const last = !beside(1);
     if (!locked()) {
       if (!("given" in form.dataset) && valueOf(form).trim()) {
         gave(form, true);
@@ -725,7 +753,7 @@
     const left = forms().filter(isOpenQuestion);
     if (!last) {
       step(1);
-    } else if (locked() || !forms().some((one) => "given" in one.dataset)) {
+    } else if (locked() || isAccepted(form) || !forms().some((one) => "given" in one.dataset)) {
       close();
     } else if (left.length) {
       show(left[0].dataset.uaForm);
@@ -961,8 +989,9 @@
   // --- At the start -------------------------------------------------------
   const kept = read();
   if (kept?.base === parts.dataset.base) {
-    for (const [id, one] of Object.entries(kept.answers)) {
-      unsaved[id] = one;
+    Object.assign(unsaved, kept.answers);
+    leaveAccepted(forms());
+    for (const [id, one] of Object.entries(unsaved)) {
       const form = formOf(id);
       if (form && !locked()) {
         fill(form, one);
@@ -984,7 +1013,7 @@
     here.hash = "";
     history.replaceState(history.state, "", here);
     if (!locked()) {
-      show(order.includes(id) ? id : order[0]);
+      show(free().includes(id) ? id : free()[0]);
     }
   }
 })();

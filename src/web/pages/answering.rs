@@ -164,14 +164,36 @@ impl<'a> Standing<'a> {
         resolver: &StoreResolver<'_>,
     ) -> Result<Answering, WebError> {
         let locked = form.locked;
-        let accepted = form.status == Some(AnswerStatus::Accepted);
+        let accepted = locked && form.status == Some(AnswerStatus::Accepted);
         let total = form.questions.len();
+        // Previous and Next lead to what can still change, or to every
+        // question once nothing can.
+        let free: Vec<bool> = form
+            .questions
+            .iter()
+            .map(|asked| locked || asked.accepted_in().is_none())
+            .collect();
         let mut questions = Vec::with_capacity(total);
         for (i, asked) in form.questions.iter().enumerate() {
             let mut rendered =
                 markdown::render_question(&asked.question.text, resolver, &state.options.diagrams);
             rendered.needs_highlight &= state.options.code_highlighting;
-            questions.push(QuestionView::of(asked, (i + 1, total), locked, rendered));
+            let place = Place {
+                number: i + 1,
+                total,
+                back: free[..i].contains(&true),
+                on: free[i + 1..].contains(&true),
+            };
+            let accepted_in = asked
+                .accepted_in()
+                .map(|id| SetLink::of(&self.document.id, id));
+            questions.push(QuestionView::of(
+                asked,
+                place,
+                locked,
+                accepted_in,
+                rendered,
+            ));
         }
         let controls = questions
             .iter()
@@ -184,6 +206,7 @@ impl<'a> Standing<'a> {
             .filter(|_| form.status.is_some());
         let started = questions
             .iter()
+            .filter(|q| q.accepted.is_none())
             .any(|q| q.given || q.changed || !q.comment.trim().is_empty());
         let view = View {
             id: &self.document.id,
@@ -220,13 +243,19 @@ impl<'a> Standing<'a> {
     /// The page of who may not: the answers that stand, to read.
     fn for_reader(&self) -> Result<Answering, WebError> {
         let mut controls = HashMap::new();
-        for set in self.standing() {
-            for said in &set.set.row.answers {
-                if !set.changed.contains(&said.id)
-                    && !controls.contains_key(&said.id)
-                    && let Some(control) = self.said(set, said)
-                {
-                    controls.insert(said.id.clone(), control);
+        // What somebody answered counts before what they left as suggested:
+        // an accepted set may hold the suggestion, and the person's next
+        // set their answer.
+        for own in [true, false] {
+            for set in self.standing() {
+                for said in &set.set.row.answers {
+                    if (AnswerFrom::sent(said) == AnswerFrom::Own) == own
+                        && !set.changed.contains(&said.id)
+                        && !controls.contains_key(&said.id)
+                        && let Some(control) = self.said(set, said)
+                    {
+                        controls.insert(said.id.clone(), control);
+                    }
                 }
             }
         }
@@ -317,14 +346,24 @@ impl<'a> Standing<'a> {
         } else {
             format!(", at revision {}.", row.revision)
         };
+        let accepter = || {
+            let by = row.accepted.as_ref().map(|by| self.name(by));
+            by.unwrap_or_default()
+        };
         let what = match set.status {
             AnswerStatus::Submitted => Mine::Submitted { since },
+            AnswerStatus::Accepted if !view.locked => Mine::InPart {
+                by: accepter(),
+                accepted: view
+                    .questions
+                    .iter()
+                    .filter(|q| q.accepted.is_some())
+                    .count(),
+                open: view.open.len(),
+                first: view.open.first().map(|id| (*id).to_owned()),
+            },
             AnswerStatus::Accepted => Mine::Accepted {
-                by: row
-                    .accepted
-                    .as_ref()
-                    .map(|by| self.name(by))
-                    .unwrap_or_default(),
+                by: accepter(),
                 since,
                 reply: link(
                     &format!("/admin/documents/{}/comments/new", self.document.id),
@@ -370,7 +409,14 @@ impl<'a> Standing<'a> {
                 },
             };
         }
-        match self.standing().first() {
+        // The last one of whoever stands first: an accepted set stays while
+        // a newer one of the same person waits.
+        let standing = self.standing();
+        let newest = standing.first().and_then(|first| {
+            let theirs = standing.iter().filter(|set| set.set.user == first.set.user);
+            theirs.max_by_key(|set| set.set.number)
+        });
+        match newest {
             Some(set) => Line::Answered {
                 by: set.set.author.clone(),
                 sent: self.sent(set),
@@ -533,6 +579,23 @@ struct SentView {
     revoke: String,
 }
 
+/// A comment that holds answers, to link to.
+struct SetLink {
+    id: String,
+    href: String,
+}
+
+impl SetLink {
+    /// The comment `id`, such as `JD-1-2`, of `document`.
+    fn of(document: &str, id: &str) -> Self {
+        let number = id.rsplit('-').next().unwrap_or_default();
+        Self {
+            id: id.to_owned(),
+            href: format!("/admin/documents/{document}/comments#c{number}"),
+        }
+    }
+}
+
 /// What the person's own last answers are doing.
 enum Mine {
     Submitted {
@@ -543,6 +606,14 @@ enum Mine {
         since: String,
         /// The page for a comment that answers it.
         reply: String,
+    },
+    /// An agent accepted some, and the rest can still be answered.
+    InPart {
+        by: String,
+        accepted: usize,
+        open: usize,
+        /// The question to go on with; `None` when nothing needed is open.
+        first: Option<String>,
     },
     Returned {
         by: String,
@@ -662,6 +733,8 @@ struct View<'a> {
     form: &'a AnswerForm,
     comments: usize,
     locked: bool,
+    /// Whether the whole of their last set is accepted, with nothing left
+    /// to answer.
     accepted: bool,
     /// Whether the person has answered or said anything that is not sent,
     /// or has something to look at again.
@@ -676,12 +749,17 @@ struct View<'a> {
 }
 
 impl View<'_> {
+    /// Whether an agent accepted answers to some of the questions.
+    fn has_accepted(&self) -> bool {
+        self.questions.iter().any(|q| q.accepted.is_some())
+    }
+
     /// The question to start or go on with: the first without an answer.
     fn first(&self) -> String {
-        self.questions
-            .iter()
+        let mut free = self.questions.iter().filter(|q| q.accepted.is_none());
+        free.clone()
             .find(|question| !question.given)
-            .or(self.questions.first())
+            .or_else(|| free.next())
             .map(|question| question.id.to_owned())
             .unwrap_or_default()
     }
@@ -711,21 +789,26 @@ impl View<'_> {
             (
                 "previous",
                 "Your answers from before the question changed",
-                AnswerFrom::Previous,
+                Some(AnswerFrom::Previous),
             ),
-            ("own", "Your answers", AnswerFrom::Own),
+            ("own", "Your answers", Some(AnswerFrom::Own)),
             (
                 "suggested",
                 "Suggestions you have not confirmed",
-                AnswerFrom::Suggested,
+                Some(AnswerFrom::Suggested),
             ),
-            ("none", "Left without an answer", AnswerFrom::Nothing),
+            ("none", "Left without an answer", Some(AnswerFrom::Nothing)),
+            ("accepted", "Accepted already", None),
         ]
         .into_iter()
         .map(|(name, title, from)| Group {
             name,
             title,
-            questions: self.questions.iter().filter(|q| q.from == from).collect(),
+            questions: self
+                .questions
+                .iter()
+                .filter(|q| from == q.accepted.is_none().then_some(q.from))
+                .collect(),
         })
         .filter(|group| !group.questions.is_empty())
         .collect()
@@ -746,9 +829,10 @@ struct Group<'a> {
 )]
 struct QuestionView<'a> {
     id: &'a str,
-    /// Its place in the file, from 1.
-    number: usize,
-    total: usize,
+    place: Place,
+    /// Where its answer was accepted, for one that stays as it is while
+    /// others are open.
+    accepted: Option<SetLink>,
     /// The question, rendered, and its words alone.
     html: String,
     /// highlight.js's address when the question has code for it.
@@ -779,6 +863,16 @@ struct QuestionView<'a> {
     earlier: Option<Earlier>,
 }
 
+/// Where a question stands among those of its file.
+struct Place {
+    /// From 1.
+    number: usize,
+    total: usize,
+    /// Whether Previous leads to another one, and Next.
+    back: bool,
+    on: bool,
+}
+
 struct Choice<'a> {
     value: &'a str,
     label: String,
@@ -806,8 +900,9 @@ struct Earlier {
 impl<'a> QuestionView<'a> {
     fn of(
         asked: &'a FormQuestion,
-        (number, total): (usize, usize),
+        place: Place,
         locked: bool,
+        accepted: Option<SetLink>,
         rendered: markdown::Rendered,
     ) -> Self {
         let FormQuestion {
@@ -822,8 +917,8 @@ impl<'a> QuestionView<'a> {
         let is_other = matches!(question.kind, Kind::Select { strict: false, .. });
         Self {
             id: &question.id,
-            number,
-            total,
+            place,
+            accepted,
             highlight: highlight_src(&rendered),
             html: rendered.html,
             kind: question.kind.name(),
@@ -872,6 +967,8 @@ impl<'a> QuestionView<'a> {
                 "Look again".to_owned()
             };
             ("ua ua-changed", text)
+        } else if self.accepted.is_some() {
+            ("ua ua-done", format!("Accepted: {}", answer(CONTROL_CHARS)))
         } else if self.given {
             ("ua ua-done", format!("✓ {}", answer(CONTROL_CHARS)))
         } else if !locked {
@@ -897,6 +994,8 @@ impl<'a> QuestionView<'a> {
     fn row(&self, locked: bool) -> String {
         if self.changed {
             "changed, look again".to_owned()
+        } else if self.accepted.is_some() {
+            format!("{}, accepted", short(&self.said, ROW_CHARS))
         } else if locked && self.from == AnswerFrom::Previous {
             format!("{}, not confirmed", short(&self.said, ROW_CHARS))
         } else if self.given || (locked && self.from != AnswerFrom::Nothing) {
@@ -904,10 +1003,6 @@ impl<'a> QuestionView<'a> {
         } else {
             String::new()
         }
-    }
-
-    fn is_last(&self) -> bool {
-        self.number == self.total
     }
 
     fn anchor(&self) -> String {

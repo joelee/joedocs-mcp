@@ -192,6 +192,49 @@ async fn accepted_answers_stand_at_the_top_until_a_question_changes() -> TestRes
     server.stop().await
 }
 
+/// JD-179 AMD01-D-02: the first set stays at the top until the agent accepts
+/// the one that finishes it.
+#[tokio::test]
+async fn an_accepted_set_stays_pinned_until_the_next_one_is_accepted() -> TestResult<()> {
+    let (server, passwords) = server_with_people().await?;
+    let carl = Browser::of(&server, "carl", &passwords[2]).await?;
+    carl.save(&[("D-1", Some("Red"), "", 0)]).await?;
+    carl.send(FEEDBACK).await?;
+    respond(&server, "JD-1-1", AnswersResponse::Accept)?;
+    carl.save(&[("D-2", Some("no"), "", 0)]).await?;
+    carl.send(SUBMIT).await?;
+    let pinned = |html: &str| {
+        let pins = element(html, "class=\"ua-pins\"");
+        [1, 2].map(|n| pins.contains(&format!("id=\"c{n}\"")))
+    };
+
+    let html = page_of(&carl, TAB).await?;
+    assert_eq!(pinned(&html), [true, false]);
+    assert!(status(&html, 1).starts_with("Accepted By mm-claude on "));
+    assert_eq!(status(&html, 2), "Submitted Waits for the agent.");
+    assert_eq!(actions(&html, 2), "Add feedback Revoke and amend");
+
+    // Taking the second one back leaves the first as it was.
+    let revoked = carl.post(&REVOKE.replace("/1/", "/2/"), &[]).await?;
+    assert_eq!(revoked.status, 303, "{}", revoked.body);
+    let html = page_of(&carl, TAB).await?;
+    assert_eq!(pinned(&html), [true, false]);
+    assert!(status(&html, 2).starts_with("Revoked By carl on "));
+
+    carl.send(SUBMIT).await?;
+    respond(&server, "JD-1-3", AnswersResponse::Accept)?;
+    let html = page_of(&carl, TAB).await?;
+    let pins = element(&html, "class=\"ua-pins\"");
+    assert!(words(pins).starts_with("Accepted answers (1)"), "{pins}");
+    assert!(pins.contains("id=\"c3\""), "{pins}");
+    assert_eq!(
+        status(&html, 1),
+        "Outdated Replaced by JD-1-3 . mm-claude had accepted it."
+    );
+    assert_eq!(actions(&html, 1), "Add feedback", "it was accepted");
+    server.stop().await
+}
+
 #[tokio::test]
 async fn a_sent_set_has_no_edit_page() -> TestResult<()> {
     let (server, alice, _) = start_with_two_users_on(asking).await?;

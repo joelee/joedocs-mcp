@@ -9,18 +9,19 @@
 </section>
 <section class="ua-panel" role="dialog" aria-label="Answer a question" data-ua-panel hidden>
 {% for q in view.questions %}
-<form class="ua-form" data-ua-form="{{ q.id }}" data-asked="{{ q.asked }}" data-revision="{{ view.form.revision }}" data-place="{{ q.number }}/{{ q.total }}"{% if q.required %} data-required{% endif %}{% if q.given %} data-given{% endif %}{% if q.needed %} data-needed{% endif %}{% if q.changed %} data-changed{% endif %} hidden>
+<form class="ua-form" data-ua-form="{{ q.id }}" data-asked="{{ q.asked }}" data-revision="{{ view.form.revision }}" data-place="{{ q.place.number }}/{{ q.place.total }}/{{ q.place.back }}/{{ q.place.on }}"{% if q.accepted.is_some() && !view.locked %} data-accepted{% endif %}{% if q.required %} data-required{% endif %}{% if q.given %} data-given{% endif %}{% if q.needed %} data-needed{% endif %}{% if q.changed %} data-changed{% endif %} hidden>
   <div class="ua-head">
-    <p class="ua-count" tabindex="-1">Question {{ q.number }} of {{ q.total }} <code>{{ q.id }}</code>{% if q.required && !view.locked %} <span class="ua-tag ua-needed">Needed</span>{% endif %}</p>
+    <p class="ua-count" tabindex="-1">Question {{ q.place.number }} of {{ q.place.total }} <code>{{ q.id }}</code>{% if q.required && !view.locked && q.accepted.is_none() %} <span class="ua-tag ua-needed">Needed</span>{% endif %}</p>
     <button type="button" class="secondary ua-close" data-ua-act="close" aria-label="Close" title="Close (Esc)">×</button>
   </div>
   <div class="markdown ua-question"{% if let Some(src) = q.highlight %} data-highlight-src="{{ src|safe }}"{% endif %}>{{ q.html|safe }}</div>
-  {% if view.locked %}
+  {% if view.locked || q.accepted.is_some() %}
   <div class="ua-sealed">
-    {% if let Some(sent) = view.sent %}<p><span class="badge ua-cap {{ sent.capsule.class }}">{{ sent.capsule.word }}</span> in <a href="{{ sent.href }}">{{ sent.id }}</a></p>{% endif %}
+    {% if let Some(set) = q.accepted %}<p><span class="badge ua-cap badge-ok">Accepted</span> in <a href="{{ set.href }}">{{ set.id }}</a></p>
+    {% else if let Some(sent) = view.sent %}<p><span class="badge ua-cap {{ sent.capsule.class }}">{{ sent.capsule.word }}</span> in <a href="{{ sent.href }}">{{ sent.id }}</a></p>{% endif %}
     <p class="ua-given"><strong>{% if q.said.trim().is_empty() %}No answer{% else %}{{ q.said }}{% endif %}</strong>{% if q.is_suggested() %} (suggested, not confirmed){% else if q.is_previous() %} (your answer from before the question changed, not confirmed){% endif %}</p>
     {% if !q.comment.trim().is_empty() %}<p class="hint">Comment: {{ q.comment }}</p>{% endif %}
-    {% if view.accepted %}<p class="hint">Accepted answers stay as they are until the agent changes the questions.</p>
+    {% if view.accepted || q.accepted.is_some() %}<p class="hint">Accepted answers stay as they are until the agent changes the questions.</p>
     {% else if view.sent.is_some() %}<p><button type="button" class="secondary" commandfor="ua-revoke" command="show-modal">Amend answers</button></p>{% endif %}
   </div>
   {% else %}
@@ -28,7 +29,7 @@
   <div class="notice warn ua-stale">
     <p><strong>{% if earlier.was.is_some() || earlier.fits %}This question changed after you answered it{% else %}Your answer does not fit this question{% endif %}</strong> (at revision {{ earlier.revision }}).</p>
     {% if let Some(was) = earlier.was %}<p>It was: {{ was }}</p>{% endif %}
-    {% if earlier.fits %}<p>Your answer then, <strong>{{ earlier.said }}</strong>, is filled in{% if earlier.gone %} as your own, as it is no longer one of the choices{% endif %}. {% if q.is_last() %}Finish{% else %}Next{% endif %} keeps it.</p>
+    {% if earlier.fits %}<p>Your answer then, <strong>{{ earlier.said }}</strong>, is filled in{% if earlier.gone %} as your own, as it is no longer one of the choices{% endif %}. {% if q.place.on %}Next{% else %}Finish{% endif %} keeps it.</p>
     {% else %}<p>You answered: <strong>{{ earlier.said }}</strong></p>
     <p>It cannot be kept: this question takes {{ earlier.takes }}. Please answer it again.</p>
     <p><button type="button" class="secondary" data-ua-act="move" data-ua-text="{{ earlier.said }}">Move it to my comment</button></p>{% endif %}
@@ -49,9 +50,9 @@
 {{ q.comment }}</textarea></details>
   {% endif %}
   <div class="ua-foot">
-    <span class="hint ua-saved" data-ua-saved>{% if !view.locked %}Saved as you answer{% endif %}</span>
-    {% if q.number > 1 %}<button type="button" class="secondary" data-ua-act="previous">Previous</button>{% endif %}
-    <button type="submit">{% if !q.is_last() %}Next{% else if view.locked %}Close{% else %}Finish{% endif %}</button>
+    <span class="hint ua-saved" data-ua-saved>{% if !view.locked && q.accepted.is_none() %}Saved as you answer{% endif %}</span>
+    {% if q.place.back %}<button type="button" class="secondary" data-ua-act="previous">Previous</button>{% endif %}
+    <button type="submit">{% if q.place.on %}Next{% else if view.locked || q.accepted.is_some() %}Close{% else %}Finish{% endif %}</button>
   </div>
 </form>
 {% endfor %}
@@ -77,14 +78,15 @@
     {% for group in view.groups() %}
     <section class="ua-group ua-group-{{ group.name }}" aria-labelledby="ua-group-{{ group.name }}">
       <h3 id="ua-group-{{ group.name }}">{{ group.title }} ({{ group.questions.len() }})</h3>
-      {% if group.name == "suggested" %}<p class="hint">Sent marked as not confirmed by you. Open one and press Next to make it yours.</p>{% endif %}
+      {% if group.name == "suggested" %}<p class="hint">Sent marked as not confirmed by you. Open one and press Next to make it yours.</p>
+      {% else if group.name == "accepted" %}<p class="hint">These stay as they are, and are sent along with the others.</p>{% endif %}
       <ul>
         {% for q in group.questions %}
         <li data-ua-row="{{ q.id }}">
           <p class="ua-row-q"><code>{{ q.id }}</code> {{ q.words }}</p>
           <p class="ua-row-a">{% if q.is_own() %}<strong>{{ q.said }}</strong>{% else if q.is_suggested() || q.is_previous() %}<span>{{ q.said }}</span>{% else if q.changed %}<span>Changed since you answered it</span>{% else %}<span>No answer{% if q.required %} (needed){% endif %}</span>{% endif %}
             {% if q.is_previous() %}<button type="button" class="link" data-ua-act="keep" data-ua-id="{{ q.id }}" aria-label="Keep the answer to {{ q.id }}">Keep</button>{% endif %}
-            <button type="button" class="link" data-ua-act="change" data-ua-id="{{ q.id }}" aria-label="Change {{ q.id }}">Change</button></p>
+            {% if q.accepted.is_none() %}<button type="button" class="link" data-ua-act="change" data-ua-id="{{ q.id }}" aria-label="Change {{ q.id }}">Change</button>{% endif %}</p>
           {% if let Some(earlier) = q.earlier %}{% if let Some(was) = earlier.was %}<p class="hint">It was: {{ was }}</p>{% endif %}{% endif %}
           {% if !q.comment.trim().is_empty() %}<p class="hint">Comment: {{ q.comment }}</p>{% endif %}
         </li>
