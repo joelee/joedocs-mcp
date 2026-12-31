@@ -188,9 +188,11 @@ impl From<store::Error> for ToolError {
                 ),
             )
             .with("document_id", id),
-            E::TooLarge { size, limit } => Self::new("too_large", message)
-                .with("size", size)
-                .with("limit", limit),
+            E::TooLarge { size, limit } | E::AnswersTooLarge { size, limit } => {
+                Self::new("too_large", message)
+                    .with("size", size)
+                    .with("limit", limit)
+            }
             other => Self::internal(other.to_string()),
         }
     }
@@ -245,6 +247,10 @@ mod tests {
                 "integrity",
             ),
             (store::Error::TooLarge { size: 9, limit: 1 }, "too_large"),
+            (
+                store::Error::AnswersTooLarge { size: 9, limit: 1 },
+                "too_large",
+            ),
             (
                 store::Error::NotInitialised("/var/lib/joedocs".into()),
                 "internal",

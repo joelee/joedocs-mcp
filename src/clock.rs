@@ -65,6 +65,14 @@ pub fn format_timestamp(at: Timestamp) -> String {
     at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
+/// Formats `at` as [`format_timestamp`] does, with its milliseconds, e.g.
+/// `2026-11-04T09:12:03.045Z`: for times whose order must show within a
+/// second.
+#[must_use]
+pub fn format_milliseconds(at: Timestamp) -> String {
+    at.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -87,6 +95,9 @@ mod tests {
     fn timestamps_drop_fractional_seconds() {
         let at = Timestamp::new(1_793_000_000, 999_999_999).unwrap();
         assert_eq!(format_timestamp(at), "2026-10-26T07:33:20Z");
-        assert!(SystemClock.now() > Timestamp::from_second(1_700_000_000).unwrap());
+        assert_eq!(format_milliseconds(at), "2026-10-26T07:33:20.999Z");
+        let at = Timestamp::from_second(1_793_000_000).unwrap();
+        assert_eq!(format_milliseconds(at), "2026-10-26T07:33:20.000Z");
+        assert!(SystemClock.now() > at.min(Timestamp::from_second(1_700_000_000).unwrap()));
     }
 }

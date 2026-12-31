@@ -10,9 +10,14 @@
 use std::fmt;
 use std::ops::Range;
 
+use jiff::{SignedDuration, Timestamp};
+
 use super::identity::FileHistory;
 use super::{Error, FileMatch, Store};
-use crate::db::{self, AnswerSet, Asked, DocumentRow, Given, QuestionRow, SentAnswer, UnsentRow};
+use crate::clock::format_milliseconds;
+use crate::db::{
+    self, AnswerSet, Asked, DocumentRow, Given, QuestionRow, SentAnswer, Signed, UnsentRow,
+};
 use crate::document::links;
 use crate::document::questions::Kind;
 
@@ -402,7 +407,8 @@ impl<'a> DocumentAnswers<'a> {
         Ok(found)
     }
 
-    /// What the wiki link `[[page]]` leads to, as the page resolves it.
+    /// What the wiki link `[[page]]` leads to, as the page resolves it, or
+    /// else what has the name in the archive.
     fn page(&self, page: &str) -> Result<String, Error> {
         if page.is_empty() {
             return Ok(String::new());
@@ -410,26 +416,43 @@ impl<'a> DocumentAnswers<'a> {
         if let Some(id) = self.store.find_by_title(&self.row.project, page)? {
             return Ok(id);
         }
-        let file = self.store.find_file(&self.row.id, page)?;
-        Ok(file.map_or_else(String::new, |path| {
-            format!("{}r{}/{path}", self.row.id, self.row.revision)
+        if let Some(path) = self.store.find_file(&self.row.id, page)? {
+            return Ok(format!("{}r{}/{path}", self.row.id, self.row.revision));
+        }
+        match db::find_archived_by_title(&self.store.conn, &self.row.project, page)? {
+            Some(id) => Ok(id),
+            None => self.archived_file(&self.row.id, page),
+        }
+    }
+
+    /// The file of document `id` in the archive whose path was `path`, the
+    /// last one: at the revision before it was archived.
+    fn archived_file(&self, id: &str, path: &str) -> Result<String, Error> {
+        let files = db::files_of(&self.store.conn, id)?;
+        let last = files
+            .iter()
+            .filter(|file| file.archived_at.is_some() && file.path.eq_ignore_ascii_case(path))
+            .max_by_key(|file| file.revision);
+        Ok(last.map_or_else(String::new, |file| {
+            format!("{id}r{}/{}", file.revision.saturating_sub(1), file.path)
         }))
     }
 
-    /// What the quick link `((id/path))` leads to.
+    /// What the quick link `((id/path))` leads to, also in the archive.
     fn file(&self, id: &str, path: &str) -> Result<String, Error> {
         let Some(row) = db::get_document(&self.store.conn, id)? else {
             return Ok(String::new());
         };
         let files = match self.store.link_files(id, None) {
             Ok(files) => files,
-            Err(Error::Archived(_)) => return Ok(String::new()),
+            Err(Error::Archived(_)) => return self.archived_file(id, path),
             Err(error) => return Err(error),
         };
-        Ok(match files.find(path, || self.store.short_form_list(id)) {
-            FileMatch::Found(path) => format!("{id}r{}/{path}", row.revision),
-            _ => String::new(),
-        })
+        match files.find(path, || self.store.short_form_list(id)) {
+            FileMatch::Found(path) => Ok(format!("{id}r{}/{path}", row.revision)),
+            FileMatch::Ambiguous(_) => Ok(String::new()),
+            FileMatch::Missing => self.archived_file(id, path),
+        }
     }
 
     /// What the links of `text` lead to now, to keep with an answer.
@@ -440,7 +463,8 @@ impl<'a> DocumentAnswers<'a> {
 
     /// Whether `now` asks what was asked `then` (JD-179 D-08): the same
     /// kind and choices, and the same words, a link being the document or
-    /// the file it leads to. When that cannot be told, it does not.
+    /// the file it leads to, also when that was archived since
+    /// (AMD01-D-07). When that cannot be told, it does not.
     pub(super) fn asks_the_same(&self, then: &Asked, now: &QuestionRow) -> Result<bool, Error> {
         if then.kind != now.kind {
             return Ok(false);
@@ -456,10 +480,15 @@ impl<'a> DocumentAnswers<'a> {
             return Ok(false);
         }
         for ((old, new), led_to) in before.iter().zip(&after).zip(&then.links) {
-            let same = if led_to.is_empty() || new.to.is_empty() {
-                then.text.get(old.at.clone()) == now.text.get(new.at.clone())
-            } else {
-                self.leads_there(led_to, &new.to)?
+            let same = match (led_to.is_empty(), new.to.is_empty()) {
+                (false, false) => self.leads_there(led_to, &new.to)?,
+                (true, false) => false,
+                // Nothing has the name now. What is in the archive is not
+                // found by an alias or a short form.
+                (nowhere, true) => {
+                    then.text.get(old.at.clone()) == now.text.get(new.at.clone())
+                        && (nowhere || self.is_archived(led_to)?)
+                }
             };
             if !same {
                 return Ok(false);
@@ -473,7 +502,7 @@ impl<'a> DocumentAnswers<'a> {
         if then == now {
             return Ok(true);
         }
-        let (Some((id, revision, path)), Some((id_now, _, path_now))) =
+        let (Some((id, revision, path)), Some((id_now, revision_now, path_now))) =
             (file_target(then), file_target(now))
         else {
             return Ok(false);
@@ -482,7 +511,40 @@ impl<'a> DocumentAnswers<'a> {
             return Ok(false);
         }
         let files = FileHistory::of(&self.store.conn, id)?;
-        Ok(files.now(path, revision) == Ok(path_now))
+        let file = files.file(path, revision);
+        Ok(file.is_some() && file == files.file(path_now, revision_now))
+    }
+
+    /// Whether the document or file `then` is in the archive.
+    fn is_archived(&self, then: &str) -> Result<bool, Error> {
+        let conn = &self.store.conn;
+        let Some((id, revision, path)) = file_target(then) else {
+            let row = db::get_document(conn, then)?;
+            return Ok(row.is_some_and(|row| row.archived_at.is_some()));
+        };
+        // One that moved to another document left this one too.
+        let Err(left) = FileHistory::of(conn, id)?.now(path, revision) else {
+            return Ok(false);
+        };
+        let files = db::files_of(conn, id)?;
+        Ok(files
+            .iter()
+            .any(|file| file.archived_at.is_some() && file.revision == left))
+    }
+
+    /// When a set that is accepted `now` was accepted, for its comment:
+    /// always later than the one accepted before it, so that their order
+    /// shows (JD-179 AMD01-D-11).
+    pub(super) fn accept_time(&self, now: Timestamp) -> String {
+        let accepted = self
+            .sets
+            .iter()
+            .filter_map(|(set, _)| set.row.accepted.as_ref());
+        let next = accepted
+            .map(Signed::time)
+            .max()
+            .and_then(|last| last.checked_add(SignedDuration::from_millis(1)).ok());
+        format_milliseconds(next.map_or(now, |next| next.max(now)))
     }
 
     /// Every set whose comment is not removed, oldest first, and where it

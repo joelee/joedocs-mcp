@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 
+use jiff::Timestamp;
+
 use super::answering::Capsule;
 use crate::db::Signed;
 use crate::store::{AnswerStatus, AnsweredFile, StandingSet, Store};
@@ -32,7 +34,7 @@ pub(crate) struct Card {
     /// Whether an admin may remove it (D-12).
     pub(crate) removable: bool,
     /// When it was accepted, while it stands at the top.
-    pub(crate) pinned: Option<String>,
+    pub(crate) pinned: Option<Timestamp>,
 }
 
 impl Card {
@@ -88,7 +90,7 @@ impl Card {
                 .accepted
                 .as_ref()
                 .filter(|_| set.status == AnswerStatus::Accepted)
-                .map(|by| by.at.clone()),
+                .map(Signed::time),
         }
     }
 }

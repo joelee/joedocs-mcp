@@ -308,6 +308,28 @@ pub(super) async fn server_with_people() -> TestResult<(Server, Vec<String>)> {
     Ok((server, passwords))
 }
 
+/// JD-179 AMD01-REQ-09: the page says how large the answers are, and how
+/// large they may be.
+#[tokio::test]
+async fn answers_over_the_size_limit_are_refused_in_words() -> TestResult<()> {
+    let (server, alice, _) =
+        start_with_two_users_configured(|c| c.server.max_document_bytes = 4000, asking).await?;
+    let alice = Browser::of(&server, "alice", &alice).await?;
+    let long = "x".repeat(3000);
+    alice.save(&[("D-2", Some("yes"), &long, 0)]).await?;
+    let (status, code, says) = refusal(&alice.send(SUBMIT).await?)?;
+    assert_eq!((status, code.as_str()), (400, "invalid_argument"));
+    assert!(
+        says.starts_with("the comment that holds the answers would be "),
+        "{says}"
+    );
+    assert!(says.contains(" bytes, over the limit of 2976 "), "{says}");
+    assert_eq!(shown(&alice.form().await?, "D-2")["comment"], *long);
+    alice.save(&[("D-2", Some("yes"), "Short.", 0)]).await?;
+    assert_eq!(alice.send(SUBMIT).await?.status, 200);
+    server.stop().await
+}
+
 /// Every route, with fields that are valid for the first form.
 async fn tried(browser: &Browser<'_>) -> TestResult<Vec<Reply>> {
     let given = answers(&[("D-2", Some("yes"), "", 0)]);

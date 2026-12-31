@@ -19,7 +19,7 @@ use super::answer_status::{
 use super::comment_changes::{found, read_comment};
 use super::comments::{
     ANSWERED_AS, ANSWERED_FILE, ANSWERED_REVISION, ANSWERED_ROLE, ANSWERS, AddedComment, Answers,
-    COMMENT_KEYS, CommentId, NewComment, comment_message, comment_path, render_comment,
+    COMMENT_KEYS, CommentId, NewComment, check_size, comment_message, comment_path, render_comment,
 };
 use super::documents::{live_row, parse_id, sha256};
 use super::file_changes::{parse_path, require_multifile};
@@ -897,11 +897,17 @@ impl Store {
             path: path.clone(),
         })?;
         let at = self.clock.now();
-        let time = crate::clock::format_timestamp(at);
+        let time = match action {
+            SetAction::Respond(AnswersResponse::Accept) => all.accept_time(at),
+            _ => crate::clock::format_timestamp(at),
+        };
         let seq = db::last_answers_seq(&self.conn, &row.id)? + 1;
         apply(&mut set.set.row, actor, action, (&time, seq));
         let fields = with_actions(&parsed.fields, &set.set.row);
         let text = render_comment(&fields, parsed.body)?;
+        if matches!(action, SetAction::Respond(AnswersResponse::Return(_))) {
+            check_size(&text, self.settings.max_document_bytes, true)?;
+        }
         let tx = self.conn.transaction()?;
         let mut journal = Journal::default();
         journal.write(&self.paths.home.join(&path), text.as_bytes())?;

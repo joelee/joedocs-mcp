@@ -272,13 +272,11 @@ impl Store {
             fields.insert(key.to_owned(), value);
         }
         let text = render_comment(&fields, request.content)?;
-        let size = text.len() as u64;
-        if size > self.settings.max_document_bytes {
-            return Err(Error::TooLarge {
-                size,
-                limit: self.settings.max_document_bytes,
-            });
-        }
+        check_size(
+            &text,
+            self.settings.max_document_bytes,
+            matches!(answers, Answers::Set(_)),
+        )?;
         let path = comment_path(&row, number);
         let full = self.paths.home.join(&path);
         if full.exists() {
@@ -494,6 +492,28 @@ pub(super) fn comment_message(
 /// The vault path of comment `number` of `row`.
 pub(super) fn comment_path(row: &DocumentRow, number: u64) -> String {
     super::files::vault_path(row, &format!("{COMMENTS_DIR}/{number}"))
+}
+
+/// How many bytes an accept and a revoke may add to a comment that holds
+/// answers.
+const ROOM: u64 = 1024;
+
+/// Refuses a comment file of more than `max` bytes. One that `holds_answers`
+/// leaves room for what an agent and the person still do with them, so that
+/// neither is ever refused for its size (JD-179 AMD01-D-10).
+pub(super) fn check_size(text: &str, max: u64, holds_answers: bool) -> Result<(), Error> {
+    let size = text.len() as u64;
+    let with_room = max.saturating_sub(ROOM);
+    if holds_answers && size > with_room {
+        return Err(Error::AnswersTooLarge {
+            size,
+            limit: with_room,
+        });
+    }
+    if size > max {
+        return Err(Error::TooLarge { size, limit: max });
+    }
+    Ok(())
 }
 
 /// A comment file: `---`, `fields`, `---`, then `body` as given.

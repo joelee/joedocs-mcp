@@ -46,9 +46,10 @@ pub use comments::{
 };
 pub use documents::{
     DocumentRow, ListAcrossQuery, ListQuery, RevisionRow, Sort, archived_documents,
-    document_counts, find_by_title, find_files, get_document, get_revision, insert_document,
-    insert_revision, last_change_at, list_documents, list_documents_across, list_revisions,
-    live_documents, live_documents_in, path_taken, revisions_by_action, save_document,
+    document_counts, find_archived_by_title, find_by_title, find_files, get_document, get_revision,
+    insert_document, insert_revision, last_change_at, list_documents, list_documents_across,
+    list_revisions, live_documents, live_documents_in, path_taken, revisions_by_action,
+    save_document,
 };
 pub use files::{
     FileChange, FileRow, RevisionFileRow, count_live_files, file_by_id, files_of, find_live_file,

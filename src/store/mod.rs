@@ -368,6 +368,18 @@ pub enum Error {
         /// The configured limit.
         limit: u64,
     },
+    /// A comment that holds answers would leave no room for an accept and a
+    /// revoke (JD-179 AMD01-D-10).
+    #[error(
+        "the comment that holds the answers would be {size} bytes, over the limit of {limit} \
+         (server.max_document_bytes, less what an accept and a revoke add)"
+    )]
+    AnswersTooLarge {
+        /// Size of the comment.
+        size: u64,
+        /// The limit for it.
+        limit: u64,
+    },
     /// `joedocs init` has not been run.
     #[error("JoeDocs is not initialised (state directory {0}); run `joedocs init`")]
     NotInitialised(PathBuf),
@@ -476,6 +488,7 @@ impl Error {
                 | Self::KeyFileConflict { .. }
                 | Self::FrontMatterKey { .. }
                 | Self::TooLarge { .. }
+                | Self::AnswersTooLarge { .. }
                 | Self::NotInitialised(_)
                 | Self::HomeNotEmpty(_)
         )

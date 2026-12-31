@@ -135,9 +135,9 @@ async fn accepted_answers_stand_at_the_top_until_a_question_changes() -> TestRes
     assert_eq!(element(&html, "class=\"ua-pins\""), "", "nothing accepted");
     assert!(!html.contains("All comments"), "{html}");
 
-    // The last one accepted comes first, whichever was sent first.
+    // The last one accepted comes first, whichever was sent first, also
+    // right after the other.
     respond(&server, "JD-1-2", AnswersResponse::Accept)?;
-    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     respond(&server, "JD-1-1", AnswersResponse::Accept)?;
     let html = page_of(&pam, TAB).await?;
     assert_eq!(html_problems(&html), Vec::<String>::new());

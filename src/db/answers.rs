@@ -2,6 +2,7 @@
 //! D-09, D-13): `questions`, `answer_sets`, `unsent_answers` and each
 //! document's `last_answers_seq`.
 
+use jiff::Timestamp;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
 use serde::de::DeserializeOwned;
@@ -129,6 +130,15 @@ pub struct Signed {
     pub by: String,
     /// The API key's ID.
     pub key: Option<String>,
+}
+
+impl Signed {
+    /// `at` as a time, which orders accepted sets; the earliest one there is
+    /// for text that is no time.
+    #[must_use]
+    pub fn time(&self) -> Timestamp {
+        self.at.parse().unwrap_or(Timestamp::MIN)
+    }
 }
 
 /// A set of answers someone sent: what its comment's row does not hold.

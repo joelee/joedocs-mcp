@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use askama::Template;
 use axum::http::StatusCode;
 use axum::response::Response;
+use jiff::Timestamp;
 
 use super::super::assets::{self, Urls};
 use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
@@ -95,8 +96,8 @@ pub(crate) struct Shown {
 
 impl Shown {
     /// When the answers it holds were accepted, while they are at the top.
-    fn pinned(&self) -> Option<&str> {
-        self.card.as_ref()?.pinned.as_deref()
+    fn pinned(&self) -> Option<Timestamp> {
+        self.card.as_ref()?.pinned
     }
 
     fn is_pinned(&self) -> bool {

@@ -701,6 +701,88 @@ fn the_same_question_is_told_from_a_changed_one() {
     assert_eq!(status(&fx, "JD-1-1"), AnswerStatus::Outdated);
 }
 
+/// JD-179 AMD01-AC-06: a link that gains or loses its target makes another
+/// question; one to something archived still leads there.
+#[test]
+fn a_link_that_gains_or_loses_its_target_changes_the_question() {
+    use AnswerStatus::{Outdated, Submitted};
+    let mut fx = asking();
+    create(&mut fx, "Other", "Body\n");
+    create(&mut fx, "Shelved", "Body\n");
+    for file in ["items/one", "items/shelved"] {
+        add_file(&mut fx, "JD-2", file, "Text\n");
+    }
+    let archive = |fx: &mut Fixture, id: &str, file: &str| {
+        let gone = fx.store.archive_file(&actor(), id, file, None, None);
+        gone.unwrap().revision
+    };
+    let shelved = archive(&mut fx, "JD-2", "items/shelved");
+    fx.store.archive(&actor(), "JD-3", "later").unwrap();
+    let linked = "Do [[Other]], [[item]] and ((JD-2/items/one)) go with [[Nowhere]], \
+                  [[Shelved]] or ((JD-2/items/shelved))? <!-- ua:D-05 -->";
+    edit(&mut fx, BUILD, linked);
+    submit(&mut fx, "wendy");
+    let is = |fx: &Fixture, wanted: AnswerStatus, why: &str| {
+        assert_eq!(status(fx, "JD-1-1"), wanted, "{why}");
+    };
+    // The link names the title the document had once, also when it is in the
+    // archive.
+    fx.store.rename(&actor(), "JD-2", "Another", None).unwrap();
+    is(&fx, Submitted, "document renamed");
+    fx.store.archive(&actor(), "JD-2", "over").unwrap();
+    is(&fx, Submitted, "document archived");
+    fx.store.unarchive(&actor(), "JD-2").unwrap();
+    is(&fx, Submitted, "document restored");
+
+    // What was in the archive when they answered comes back.
+    fx.store.unarchive(&actor(), "JD-3").unwrap();
+    is(&fx, Submitted, "another document restored");
+    fx.store
+        .restore_file(&actor(), "JD-2", "items/shelved", shelved - 1)
+        .unwrap();
+    is(&fx, Submitted, "another file restored");
+
+    let left = archive(&mut fx, "JD-2", "items/one");
+    is(&fx, Submitted, "file archived");
+    add_file(&mut fx, "JD-2", "items/one", "Another one\n");
+    is(&fx, Outdated, "another file at its path");
+    archive(&mut fx, "JD-2", "items/one");
+    fx.store
+        .restore_file(&actor(), "JD-2", "items/one", left - 1)
+        .unwrap();
+    is(&fx, Submitted, "file restored");
+    let rename = |fx: &mut Fixture, from: &str, to: &str| {
+        let moved = fx.store.rename_file(&actor(), "JD-2", from, to, None);
+        moved.unwrap();
+    };
+    rename(&mut fx, "items/one", "items/first");
+    is(&fx, Outdated, "file gone from where the link leads");
+    rename(&mut fx, "items/first", "items/one");
+    is(&fx, Submitted, "file back");
+
+    create(&mut fx, "Nowhere", "Body\n");
+    is(&fx, Outdated, "document created later");
+    fx.store
+        .rename(&actor(), "JD-4", "Somewhere", None)
+        .unwrap();
+    fx.store.archive(&actor(), "JD-4", "over").unwrap();
+    is(&fx, Submitted, "nowhere again");
+
+    // A file of the document itself, and the document in the archive.
+    archive(&mut fx, "JD-1", "item");
+    is(&fx, Submitted, "its own file archived");
+    fx.store.archive(&actor(), "JD-1", "over").unwrap();
+    is(&fx, Submitted, "the document archived");
+
+    // A file that moved to another document is not in the archive.
+    fx.store.unarchive(&actor(), "JD-1").unwrap();
+    is(&fx, Submitted, "the document restored");
+    fx.store
+        .move_file(&actor(), "JD-2", "items/one", "JD-3", None)
+        .unwrap();
+    is(&fx, Outdated, "file in another document");
+}
+
 #[test]
 fn a_question_taken_out_outdates_nothing_and_its_answer_is_named() {
     let mut fx = asking();
@@ -1721,6 +1803,83 @@ fn a_backup_brings_the_answers_back() {
     assert_eq!(sets(&store), sets(&fx.store));
     assert_eq!(store.last_answers("JD-1").unwrap(), 7);
     assert_eq!(store.check().unwrap().problems(), 0);
+}
+
+/// JD-179 AMD01-AC-10: sending and returning leave room for an accept and a
+/// revoke, which are never refused for their size.
+#[test]
+fn answers_leave_room_for_what_comes_after_them() {
+    let size =
+        |fx: &Fixture, number: u64| read(fx, &format!("{COMMENTS}/{number}.md")).len() as u64;
+    let limited = |fx: &mut Fixture, max: u64| fx.store.settings.max_document_bytes = max;
+    let too_large = |error: &Error, size: u64, limit: u64| {
+        let says = error.to_string();
+        assert!(says.contains(&format!("would be {size} bytes")), "{says}");
+        assert!(says.contains(&format!("limit of {limit} ")), "{says}");
+    };
+    let mut fx = asking();
+    submit(&mut fx, "wendy");
+    let sent = size(&fx, 1);
+
+    let mut fx = asking();
+    answer(&mut fx, "wendy", &[("D-02", "On the icon")]);
+    limited(&mut fx, sent + 1024 - 1);
+    let error = refused(&mut fx, |fx| try_send(fx, "wendy", false));
+    too_large(&error, sent, sent - 1);
+    limited(&mut fx, sent + 1024);
+    try_send(&mut fx, "wendy", false).unwrap();
+
+    // Letters of two bytes count twice.
+    let before = read(&fx, &format!("{COMMENTS}/1.md"));
+    let asked = "é".repeat(900);
+    let error = refused(&mut fx, |fx| {
+        respond(fx, "JD-1-1", AnswersResponse::Return(&asked))
+    });
+    let says = error.to_string();
+    assert!(says.contains(&format!("limit of {sent} ")), "{says}");
+    assert_eq!(read(&fx, &format!("{COMMENTS}/1.md")), before);
+    limited(&mut fx, sent + 1024 + 2 * 900 + 200);
+    respond(&mut fx, "JD-1-1", AnswersResponse::Return(&asked)).unwrap();
+    let max = size(&fx, 1) + 1024;
+    limited(&mut fx, max);
+    accept(&mut fx, "JD-1-1").unwrap();
+    assert!((max - 1023..=max).contains(&size(&fx, 1)), "{max}");
+    assert_eq!(fx.store.check().unwrap().problems(), 0);
+
+    // Whatever the limit is by then.
+    limited(&mut fx, 1 << 20);
+    submit(&mut fx, "carl");
+    submit(&mut fx, "alice");
+    limited(&mut fx, 1);
+    accept(&mut fx, "JD-1-2").unwrap();
+    revoke(&mut fx, "alice", "JD-1-3").unwrap();
+}
+
+/// JD-179 AMD01-AC-11: sets accepted within one second, or after the clock
+/// was set back, stand in the order they were accepted.
+#[test]
+fn accepted_sets_stand_in_the_order_they_were_accepted() {
+    let mut fx = asking();
+    for who in ["wendy", "carl", "alice"] {
+        submit(&mut fx, who);
+    }
+    let first = accept(&mut fx, "JD-1-2").unwrap().at;
+    let second = accept(&mut fx, "JD-1-1").unwrap().at;
+    fx.clock.advance(-3_600);
+    let third = accept(&mut fx, "JD-1-3").unwrap().at;
+    assert_eq!(first, "2026-10-26T07:35:20.000Z");
+    assert_eq!(second, "2026-10-26T07:35:20.001Z");
+    assert_eq!(third, "2026-10-26T07:35:20.002Z");
+    let accepted = |fx: &Fixture| -> Vec<String> {
+        let sets = fx.store.answer_sets("JD-1").unwrap();
+        let at = sets.into_iter().map(|set| set.set.row.accepted.unwrap().at);
+        at.collect()
+    };
+    assert_eq!(accepted(&fx), [second, first, third]);
+    read_back(&mut fx);
+    // The same call again says when it was.
+    let again = accept(&mut fx, "JD-1-1").unwrap().at;
+    assert_eq!(again, "2026-10-26T07:35:20.001Z");
 }
 
 #[test]

@@ -58,7 +58,7 @@ A person answers a document's [questions](documents.md#questions) in the web int
 | `file` | The file that asks, by its path now, when it is not the main file. `file_gone: true` when the document no longer has it |
 | `revision` | The document's revision they were given to |
 | `role` | What the person was on the project then: `admin`, `writer` or `comment_only` |
-| `accepted_at`, `accepted_by` | When an agent accepted them, and the name of its key |
+| `accepted_at`, `accepted_by` | When an agent accepted them, with milliseconds, and the name of its key |
 | `returned_at`, `returned_by`, `returned_question` | The same for the last return, and what the agent asked |
 | `revoked_at` | When the person took them back |
 | `replaced_by` | The comment with the person's newer answers, such as `JD-42-5` |
@@ -199,6 +199,6 @@ A failed tool call is a result with `isError: true` and `structuredContent.error
 | `already_exists` | The name or title is taken. |
 | `conflict` | `expected_revision` is stale; `current_revision` says what to read and merge. For a file of a multi-file document, `file` and `file_revision` say which file changed and when; for a project's own files (`update_project`), `project` names it. For `get_skill` (0.7.4), the skill's `digest` is not the one given: `skill` names it and `current_digest` is its digest now. For `respond_to_answers` (0.7.10), the answers cannot be accepted or returned as they stand: `document_id` and `comment_id` name them and `status` is where they stand. |
 | `integrity` | The file was changed outside JoeDocs, so JoeDocs refuses to overwrite it. `joedocs check` explains how to resolve it. |
-| `too_large` | The document is over `server.max_document_bytes`. |
+| `too_large` | The document is over `server.max_document_bytes`. For `respond_to_answers` (0.7.10), your question makes the comment with the answers too large: ask a shorter one. |
 | `permission_denied` | The key can only read this project, or (0.7.2, `edit_comment`) the comment is another key's or user's. |
 | `internal` | A server fault; details are in the server log, not the result. |
