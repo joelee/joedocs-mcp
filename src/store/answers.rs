@@ -70,8 +70,10 @@ pub struct AnswerChange {
     pub answer: Option<String>,
     /// Their comment on it.
     pub comment: String,
-    /// How long ago they gave it, in milliseconds (JD-179 D-13).
-    pub ago: u64,
+    /// When they gave it, in milliseconds by the server's clock, as
+    /// [`AnswerForm::now`] tells it (JD-179 AMD01-D-06). A later time than
+    /// now counts as now.
+    pub at: i64,
 }
 
 /// Answers to send, as the check before sending showed them.
@@ -111,6 +113,8 @@ pub struct AnswerForm {
     pub gone: Vec<String>,
     /// Changes with anything the person sees in the form.
     pub state: String,
+    /// The server's time, in milliseconds.
+    pub now: i64,
 }
 
 impl AnswerForm {
@@ -218,7 +222,8 @@ pub(super) struct NewSet<'a> {
     pub(super) row: &'a AnswerSetRow,
     /// The ID of the person who sends it.
     pub(super) user: &'a str,
-    /// What it takes over from the person's unsent answers.
+    /// The person's unsent answers that do not go into it: those for the
+    /// document's other files.
     pub(super) unsent: &'a [UnsentRow],
 }
 
@@ -261,7 +266,7 @@ impl NewSet<'_> {
         };
         db::insert_answer_set(conn, &row, false)?;
         db::set_last_answers_seq(conn, document, row.sent_seq)?;
-        db::replace_unsent_answers(conn, (self.user, document), self.unsent, &[])?;
+        db::set_unsent_answers(conn, (self.user, document), self.unsent)?;
         Ok(())
     }
 }
@@ -469,6 +474,8 @@ struct Opened {
     form: AnswerForm,
     /// Their unsent answers for the file, those that no longer count too.
     unsent: Vec<UnsentRow>,
+    /// Those for the document's other files.
+    others: Vec<UnsentRow>,
 }
 
 impl Store {
@@ -519,7 +526,7 @@ impl Store {
         };
         let base = last.map_or(0, |set| set.number);
         let rows = db::unsent_answers(&self.conn, user, &all.row.id)?;
-        let unsent = all.of_file(rows, file);
+        let (unsent, others) = all.of_file(rows, file);
         // What was kept before the last set went into it, or was replaced
         // by it.
         let count: Vec<UnsentRow> = unsent
@@ -546,10 +553,12 @@ impl Store {
                 all.gone(file, last, &count)
             },
             state: String::new(),
+            now: self.clock.now().as_millisecond(),
         };
         Ok(Opened {
             form: form.stated(),
             unsent,
+            others,
         })
     }
 
@@ -602,9 +611,14 @@ impl Store {
         actor: &Actor,
         request: &SaveAnswers<'_>,
     ) -> Result<AnswerForm, Error> {
+        let tx = self.conn.unchecked_transaction()?;
         let at = self.located(&request.page)?;
         let (user, _) = self.person(actor, at.row(), Capability::Comment)?;
-        let Opened { form, unsent } = self.opened(&user.id, &at)?;
+        let Opened {
+            form,
+            unsent,
+            others,
+        } = self.opened(&user.id, &at)?;
         refuse_locked(&form)?;
         if request.base != form.base {
             return Err(Error::AnswersConflict {
@@ -622,24 +636,21 @@ impl Store {
         }
         refuse_accepted(&form, &request.changes)?;
         let on_page = self.on_page(&request.page, &at)?;
-        let now = self.clock.now().as_millisecond();
         let mut rows: Vec<UnsentRow> = unsent
-            .iter()
+            .into_iter()
             .filter(|row| row.base == form.base)
-            .cloned()
             .collect();
         for change in &request.changes {
-            let ago = i64::try_from(change.ago).unwrap_or(i64::MAX);
-            keep(&mut rows, change, now.saturating_sub(ago), &on_page)?;
+            keep(&mut rows, change, change.at.min(form.now), &on_page)?;
         }
         for row in &mut rows {
             row.file.clone_from(&at.file);
             row.revision = at.row().revision;
             row.base = form.base;
         }
-        let id = form.document_id;
-        let tx = self.conn.unchecked_transaction()?;
-        db::replace_unsent_answers(&tx, (&user.id, &id), &unsent, &rows)?;
+        rows.extend(others);
+        let rows = at.all.at_their_files(rows);
+        db::set_unsent_answers(&tx, (&user.id, &form.document_id), &rows)?;
         tx.commit()?;
         Ok(self.opened(&user.id, &at)?.form)
     }
@@ -703,7 +714,7 @@ impl Store {
         let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
         let at = self.located(&request.page)?;
         let (user, role) = self.person(actor, at.row(), Capability::Comment)?;
-        let Opened { form, unsent } = self.opened(&user.id, &at)?;
+        let Opened { form, others, .. } = self.opened(&user.id, &at)?;
         refuse_locked(&form)?;
         if form.state != request.state {
             return Err(Error::AnswersConflict {
@@ -748,10 +759,11 @@ impl Store {
             content: &content,
             reply_to: None,
         };
+        let others = at.all.at_their_files(others);
         let set = NewSet {
             row: &row,
             user: &user.id,
-            unsent: &unsent,
+            unsent: &others,
         };
         self.add_comment_locked(actor, &comment, Answers::Set(set))
     }

@@ -26,7 +26,8 @@ const ITEM: &str = "Is this item done? <!-- ua:D-1 yesno -->\n";
 /// sent.
 pub(super) const SECRET: &str = "Quetzalcoatl";
 
-/// What a request carries: an answer's question, text, comment and age.
+/// What a request carries: an answer's question, text and comment, and how
+/// many milliseconds before the tests' first moment it was given.
 pub(super) type Given<'a> = (&'a str, Option<&'a str>, &'a str, u64);
 
 pub(super) fn agent() -> Actor {
@@ -122,8 +123,9 @@ impl<'a> Browser<'a> {
 pub(super) fn answers(given: &[Given<'_>]) -> String {
     let given: Vec<Value> = given
         .iter()
-        .map(|(question, answer, comment, ago)| {
-            json!({"question": question, "answer": answer, "comment": comment, "ago": ago})
+        .map(|(question, answer, comment, before)| {
+            let at = 1_793_000_000_000 - before;
+            json!({"question": question, "answer": answer, "comment": comment, "at": at})
         })
         .collect();
     Value::Array(given).to_string()
@@ -449,7 +451,7 @@ async fn an_answer_the_question_does_not_take_is_refused_whole() -> TestResult<(
             ("base", "0"),
             (
                 "answers",
-                "[{\"question\": \"D-1\", \"said\": \"Red\", \"ago\": 0}]",
+                "[{\"question\": \"D-1\", \"said\": \"Red\", \"at\": 0}]",
             ),
         ],
     ];

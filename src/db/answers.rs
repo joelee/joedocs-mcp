@@ -530,36 +530,31 @@ pub fn unsent_answers(
     rows.collect()
 }
 
-/// Replaces `old`, rows of `user_id` for `document_id`, with `new`.
+/// Makes `rows` all that `user_id` has not sent yet of `document_id`.
 ///
 /// # Errors
 ///
-/// Returns SQLite errors.
-pub fn replace_unsent_answers(
+/// Returns SQLite errors, one of them for two rows of one question of one
+/// file.
+pub fn set_unsent_answers(
     conn: &Connection,
     (user_id, document_id): (&str, &str),
-    old: &[UnsentRow],
-    new: &[UnsentRow],
+    rows: &[UnsentRow],
 ) -> rusqlite::Result<()> {
-    let name = |row: &UnsentRow| row.file.clone().unwrap_or_default();
-    let mut delete = conn.prepare(
-        "DELETE FROM unsent_answers
-         WHERE user_id = ?1 AND document_id = ?2 AND file = ?3 AND question_id = ?4",
+    conn.execute(
+        "DELETE FROM unsent_answers WHERE user_id = ?1 AND document_id = ?2",
+        [user_id, document_id],
     )?;
-    for row in old {
-        delete.execute(params![user_id, document_id, name(row), row.question])?;
-    }
-    // One of another file, which was at this path once, goes.
     let mut insert = conn.prepare(
-        "INSERT OR REPLACE INTO unsent_answers (user_id, document_id, file, question_id,
+        "INSERT INTO unsent_answers (user_id, document_id, file, question_id,
              revision, base, given_at, comment, given)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )?;
-    for row in new {
+    for row in rows {
         insert.execute(params![
             user_id,
             document_id,
-            name(row),
+            row.file.as_deref().unwrap_or_default(),
             row.question,
             row.revision,
             row.base,

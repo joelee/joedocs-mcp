@@ -103,7 +103,8 @@ fn change(id: &str, answer: Option<&str>, comment: &str) -> AnswerChange {
         question: id.into(),
         answer: answer.map(str::to_owned),
         comment: comment.into(),
-        ago: 0,
+        // Later than now is now.
+        at: i64::MAX,
     }
 }
 
@@ -832,6 +833,85 @@ fn unsent_answers_are_the_persons_own_in_any_browser() {
     assert_eq!(state(&fx).2, 0);
 }
 
+/// The store of `fx` as a backup of it brings it back, in `dir`.
+fn restored(fx: &Fixture, dir: &std::path::Path) -> Store {
+    let file = dir.join("backup.tar.gz");
+    crate::backup::create(&fx.store, &file).unwrap();
+    let out = dir.join("restored");
+    fs::create_dir(&out).unwrap();
+    let paths = Paths {
+        home: out.join("home"),
+        state_dir: out.join("state"),
+    };
+    let extracted = crate::backup::extract(&file, &paths.state_dir, &paths.home).unwrap();
+    let _ = extracted.commit();
+    Store::open(
+        paths.clone(),
+        fx.store.settings.clone(),
+        Box::new(git_for(&paths)),
+        fx.clock.clone(),
+    )
+    .unwrap()
+}
+
+/// JD-179 AMD01-AC-05: an unsent answer stays with its file when that moves
+/// away and another one takes its path.
+#[test]
+fn unsent_answers_stay_with_their_file() {
+    const ITEM: &str = "Ship it? <!-- ua:S-1 yesno required -->\n";
+    let mut fx = asking();
+    let wendy = user(&fx, "wendy");
+    let seen = |store: &Store| {
+        ["first", "item"].map(|file| {
+            let page = AnswerPage {
+                document_id: "JD-1",
+                file: Some(file),
+                revision: store.document_info("JD-1").unwrap().revision,
+            };
+            let kept = shown(&store.answer_form(&wendy, &page).unwrap(), "S-1");
+            (kept.answer, kept.comment)
+        })
+    };
+    let said = |answer: &str, comment: &str| (answer.to_owned(), comment.to_owned());
+    let item = Some("item");
+    let old = [change("S-1", Some("yes"), "The old one.")];
+    let at = page(&fx, item);
+    save_on(&mut fx, "wendy", at, &old).unwrap();
+    fx.store
+        .rename_file(&actor(), "JD-1", "item", "first", None)
+        .unwrap();
+    add_file(&mut fx, "JD-1", "item", ITEM);
+    let new = [change("S-1", Some("no"), "The new one.")];
+    let at = page(&fx, item);
+    save_on(&mut fx, "wendy", at, &new).unwrap();
+    let kept = [said("yes", "The old one."), said("no", "The new one.")];
+    assert_eq!(seen(&fx.store), kept);
+    fx.store.reindex().unwrap();
+    assert_eq!(seen(&fx.store), kept, "after reindex");
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(seen(&restored(&fx, dir.path())), kept, "after a restore");
+
+    // Sending one file's leaves the other's.
+    let state = form_of(&fx, "wendy", item).state;
+    let request = SendAnswers {
+        page: at,
+        state: &state,
+        feedback: false,
+    };
+    let by = person(&fx, "wendy");
+    fx.store.send_answers(&by, &request).unwrap();
+    let left = shown(&form_of(&fx, "wendy", Some("first")), "S-1");
+    assert_eq!((left.answer, left.comment), said("yes", "The old one."));
+    // A file that left the document gives way to the one at its path.
+    fx.store
+        .archive_file(&actor(), "JD-1", "first", None, None)
+        .unwrap();
+    add_file(&mut fx, "JD-1", "first", ITEM);
+    let at = page(&fx, Some("first"));
+    let again = save_on(&mut fx, "wendy", at, &new).unwrap();
+    assert_eq!(shown(&again, "S-1").answer, "no");
+}
+
 #[test]
 fn unsent_answers_go_with_a_removed_user() {
     let mut fx = asking();
@@ -847,25 +927,31 @@ fn a_late_browser_does_not_undo_a_newer_answer() {
     let mut fx = asking();
     let page = page(&fx, None);
     fx.clock.advance(3_600);
-    let given = |answer: &str, ago: u64| AnswerChange {
-        ago,
+    let now = form(&fx, "wendy").now;
+    assert_eq!(now, fx.clock.now().as_millisecond());
+    let given = |answer: &str, at: i64| AnswerChange {
+        at,
         ..change("D-01", Some(answer), answer)
     };
     // The phone's answer is a minute old when it arrives; the computer's,
-    // half an hour old, arrives later. Neither sends a time of its own, so
-    // a wrong clock changes nothing.
-    save_on(&mut fx, "wendy", page, &[given("Red", 60_000)]).unwrap();
-    save_on(&mut fx, "wendy", page, &[given("Green", 1_800_000)]).unwrap();
+    // half an hour old, arrives later.
+    save_on(&mut fx, "wendy", page, &[given("Red", now - 60_000)]).unwrap();
+    save_on(&mut fx, "wendy", page, &[given("Green", now - 1_800_000)]).unwrap();
     let kept = shown(&form(&fx, "wendy"), "D-01");
     assert_eq!(
         (kept.answer.as_str(), kept.comment.as_str()),
         ("Red", "Red")
     );
-    save_on(&mut fx, "wendy", page, &[given("Green", 59_000)]).unwrap();
+    save_on(&mut fx, "wendy", page, &[given("Green", now - 59_000)]).unwrap();
     assert_eq!(shown(&form(&fx, "wendy"), "D-01").answer, "Green");
-    // The furthest back anything can be is still a time.
-    save_on(&mut fx, "wendy", page, &[given("Red", u64::MAX)]).unwrap();
+    // No time is too early, and none is later than now: an answer given a
+    // second after one from the future is the newer one.
+    save_on(&mut fx, "wendy", page, &[given("Red", i64::MIN)]).unwrap();
     assert_eq!(shown(&form(&fx, "wendy"), "D-01").answer, "Green");
+    save_on(&mut fx, "wendy", page, &[given("Red", now + 3_600_000)]).unwrap();
+    fx.clock.advance(1);
+    save_on(&mut fx, "wendy", page, &[given("Blue", now + 1_000)]).unwrap();
+    assert_eq!(shown(&form(&fx, "wendy"), "D-01").answer, "Blue");
 }
 
 #[test]
@@ -1630,23 +1716,7 @@ fn a_set_changed_by_hand_is_found_and_nothing_is_written_over_it() {
 fn a_backup_brings_the_answers_back() {
     let fx = in_every_state();
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("backup.tar.gz");
-    crate::backup::create(&fx.store, &file).unwrap();
-    let out = dir.path().join("restored");
-    fs::create_dir(&out).unwrap();
-    let restored = Paths {
-        home: out.join("home"),
-        state_dir: out.join("state"),
-    };
-    let extracted = crate::backup::extract(&file, &restored.state_dir, &restored.home).unwrap();
-    let _ = extracted.commit();
-    let store = Store::open(
-        restored.clone(),
-        fx.store.settings.clone(),
-        Box::new(git_for(&restored)),
-        fx.clock.clone(),
-    )
-    .unwrap();
+    let store = restored(&fx, dir.path());
     let sets = |store: &Store| db::answer_sets_of(&store.conn, "JD-1").unwrap();
     assert_eq!(sets(&store), sets(&fx.store));
     assert_eq!(store.last_answers("JD-1").unwrap(), 7);

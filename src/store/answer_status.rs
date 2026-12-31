@@ -669,12 +669,44 @@ impl<'a> DocumentAnswers<'a> {
             .any(|question| question.required && !said_in(set, &question.id).is_some_and(is_answer))
     }
 
-    /// Which of `rows` are for the file at `file` now.
-    pub(super) fn of_file(&self, rows: Vec<UnsentRow>, file: Option<&str>) -> Vec<UnsentRow> {
+    /// Those of `rows` that are for the file at `file` now, and the others.
+    pub(super) fn of_file(
+        &self,
+        rows: Vec<UnsentRow>,
+        file: Option<&str>,
+    ) -> (Vec<UnsentRow>, Vec<UnsentRow>) {
         let key = self.key_now(file);
         rows.into_iter()
-            .filter(|row| key.is_some() && self.key(row.file.as_deref(), row.revision) == key)
-            .collect()
+            .partition(|row| key.is_some() && self.key(row.file.as_deref(), row.revision) == key)
+    }
+
+    /// `rows`, each at the path its file has now, so that no two files share
+    /// one (JD-179 AMD01-REQ-04). A row whose file left the document stays
+    /// at its path, unless the file that is there now has a row for the same
+    /// question.
+    pub(super) fn at_their_files(&self, rows: Vec<UnsentRow>) -> Vec<UnsentRow> {
+        let mut kept = Vec::with_capacity(rows.len());
+        let mut gone = Vec::new();
+        for mut row in rows {
+            row.file = match self.place(row.file.as_deref(), row.revision) {
+                AnsweredFile::Main => None,
+                AnsweredFile::File(now) => Some(now),
+                AnsweredFile::Gone(_) => {
+                    gone.push(row);
+                    continue;
+                }
+            };
+            row.revision = self.row.revision;
+            kept.push(row);
+        }
+        for row in gone {
+            let is_taken =
+                |other: &UnsentRow| (&other.file, &other.question) == (&row.file, &row.question);
+            if !kept.iter().any(is_taken) {
+                kept.push(row);
+            }
+        }
+        kept
     }
 
     /// What the form of the file at `file` shows for each question: the

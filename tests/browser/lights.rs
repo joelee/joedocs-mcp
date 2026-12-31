@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use super::answers::{TWO, in_both, text, wait_words, words};
+use super::answers::{NOW, TWO, in_both, text, wait_words, words};
 use super::common::TestResult;
 use super::webdriver::{ARROW_DOWN, ARROW_UP, Browser, ENTER, ESCAPE, Session};
 use super::{Page, WAIT, ensure, in_browser, sign_in_as_a_user};
@@ -81,7 +81,7 @@ async fn the_light_follows_the_answers(page: &Page) -> TestResult<()> {
     wait_card(s, &id, two.clone()).await?;
     mark(s, &id).await?;
 
-    let given = json!([{ "question": "D-2", "answer": "Tea", "comment": "", "ago": 0 }]);
+    let given = json!([{ "question": "D-2", "answer": "Tea", "comment": "", "at": NOW }]);
     let saved = elsewhere(s, &id, "", json!({ "answers": given.to_string() })).await?;
     ensure(saved == json!(200), || format!("the save: {saved}"))?;
     let sent = elsewhere(s, &id, "/submit", json!({})).await?;
@@ -93,7 +93,7 @@ async fn the_light_follows_the_answers(page: &Page) -> TestResult<()> {
     ensure(revoked == json!(200), || format!("the revoke: {revoked}"))?;
     wait_card(s, &id, two).await?;
 
-    let none = json!([{ "question": "D-2", "answer": "", "comment": "", "ago": 0 }]);
+    let none = json!([{ "question": "D-2", "answer": "", "comment": "", "at": NOW }]);
     elsewhere(s, &id, "", json!({ "answers": none.to_string() })).await?;
     let sent = elsewhere(s, &id, "/feedback", json!({})).await?;
     ensure(sent == json!(200), || format!("the feedback: {sent}"))?;
@@ -117,7 +117,7 @@ async fn the_light_waits_for_the_rest(page: &Page) -> TestResult<()> {
     page.goto("/admin/board").await?;
     let s = &page.session;
     let given = |id: &str, answer: &str| {
-        json!([{ "question": id, "answer": answer, "comment": "", "ago": 0 }]).to_string()
+        json!([{ "question": id, "answer": answer, "comment": "", "at": NOW }]).to_string()
     };
     elsewhere(s, &id, "", json!({ "answers": given("D-1", "Red") })).await?;
     let sent = elsewhere(s, &id, "/feedback", json!({})).await?;

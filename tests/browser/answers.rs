@@ -23,6 +23,9 @@ fn sample() -> &'static str {
 pub(super) const WIDE: (u32, u32) = (1280, 1000);
 pub(super) const PHONE: (u32, u32) = (390, 844);
 
+/// A time an answer was given that is later than any, which counts as now.
+pub(super) const NOW: i64 = 9_000_000_000_000;
+
 /// A document of two questions, the second needed.
 pub(super) const TWO: &str = "Which one? <!-- ua:D-1 select:Red,Green default:Green -->\n\nWhat else? <!-- ua:D-2 required -->\n";
 
@@ -669,8 +672,8 @@ async fn another_tab_answers_and_sends(page: &Page) -> TestResult<()> {
     )
     .await?;
     let answers = json!([
-        { "question": "D-1", "answer": "Red", "comment": "", "ago": 0 },
-        { "question": "D-2", "answer": "Tea", "comment": "", "ago": 0 },
+        { "question": "D-1", "answer": "Red", "comment": "", "at": NOW },
+        { "question": "D-2", "answer": "Tea", "comment": "", "at": NOW },
     ]);
     s.run(
         "window.joedocsTab('', { base: '0', answers: arguments[0] });",
@@ -819,6 +822,152 @@ async fn accepted_answers_stay_and_the_rest_goes_on(page: &Page) -> TestResult<(
     wait_saved(s).await
 }
 
+/// Sets the page's clock `arguments[0]` milliseconds off, and holds what it
+/// saves on its way until `window.joedocsRelease()`. What another browser
+/// saves, `window.joedocsElsewhere()`, goes through.
+const HOLD: &str = "
+const [off] = arguments;
+const clock = window.Date.now.bind(window.Date);
+const real = window.fetch;
+const held = [];
+let hold = true;
+window.Date.now = () => clock() + off;
+window.joedocsLoads = 0;
+window.joedocsHeld = () => held.length;
+window.fetch = async (...args) => {
+  if (args[1]?.method === 'POST') {
+    if (hold) { await new Promise((go) => held.push(go)); }
+    return real(...args);
+  }
+  const reply = await real(...args);
+  window.joedocsLoads += 1;
+  return reply;
+};
+window.joedocsRelease = () => { hold = false; held.forEach((go) => go()); };
+window.joedocsElsewhere = (question, answer) => {
+  const { csrf, document: id, base, revision } = document.querySelector('[data-ua-parts]').dataset;
+  const answers = JSON.stringify([{ question, answer, comment: '', at: clock() }]);
+  return real(`/admin/documents/${id}/answers`, { method: 'POST', body: new URLSearchParams({ csrf, file: '', revision, base, answers }) }).then((reply) => reply.status);
+};";
+
+/// JD-179 AMD01-AC-04: this page's save is on its way while another browser
+/// saves a newer answer, which stays, however wrong this device's clock is;
+/// and what only this page answered is kept too. With `reload`, the page is
+/// opened again before the server had anything of it, its clock right again.
+async fn a_held_save_undoes_nothing_newer(page: &Page, off: i64, reload: bool) -> TestResult<()> {
+    let s = &page.session;
+    let id = page.server.new_document("Asks", TWO).await?;
+    open_document(page, &id).await?;
+    s.run(HOLD, &[json!(off)]).await?;
+    // The page reads the form again, twice, one after the other.
+    let look = "window.dispatchEvent(new Event('focus'));";
+    s.run(&format!("{look} {look}"), &[]).await?;
+    s.wait_for("the form", "return window.joedocsLoads >= 2;", WAIT)
+        .await?;
+    s.run(
+        "document.querySelector('[data-ua-form=\"D-1\"] [value=Red]').click();
+         const field = document.querySelector('[data-ua-form=\"D-2\"] [name=text]');
+         field.value = 'Tea';
+         field.dispatchEvent(new Event('input', { bubbles: true }));",
+        &[],
+    )
+    .await?;
+    s.wait_for(
+        "the save on its way",
+        "return window.joedocsHeld() > 0;",
+        WAIT,
+    )
+    .await?;
+    let newer = s
+        .run("return window.joedocsElsewhere('D-1', 'Green');", &[])
+        .await?;
+    ensure(newer == json!(200), || format!("the newer save: {newer}"))?;
+    // Longer than the page waits before it saves.
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    if reload {
+        open_document(page, &id).await?;
+    } else {
+        s.run("window.joedocsRelease();", &[]).await?;
+    }
+    wait_words(s, ".markdown [data-ua=\"D-2\"]", "✓ Tea").await?;
+    wait_saved(s).await?;
+    open_document(page, &id).await?;
+    let says = words(s, ".markdown [data-ua=\"D-1\"]").await?;
+    ensure(says == "✓ Green", || {
+        format!("{off} ms off, reload {reload}: D-1 says {says:?}")
+    })?;
+    wait_words(s, ".markdown [data-ua=\"D-2\"]", "✓ Tea").await
+}
+
+/// The same, with a clock that is right, an hour ahead and an hour behind.
+async fn held_saves(page: &Page) -> TestResult<()> {
+    const HOUR: i64 = 3_600_000;
+    sign_in_as_a_user(page).await?;
+    for (off, reload) in [
+        (0, false),
+        (HOUR, false),
+        (-HOUR, false),
+        (HOUR, true),
+        (-HOUR, true),
+    ] {
+        a_held_save_undoes_nothing_newer(page, off, reload).await?;
+    }
+    Ok(())
+}
+
+/// JD-179 AMD01-REQ-12: names that mean something else in a script's
+/// objects are IDs like any other: saved, kept without a connection, shown
+/// after a reload, and sent.
+async fn every_allowed_id(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    sign_in_as_a_user(page).await?;
+    let asked = "One? <!-- ua:__proto__ required -->\n\nTwo? <!-- ua:constructor yesno -->\n\nThree? <!-- ua:toString -->\n";
+    let id = page.server.new_document("Asks", asked).await?;
+    open_document(page, &id).await?;
+    let give = "
+        const [first, last] = arguments;
+        for (const [id, said] of [['__proto__', first], ['toString', last]]) {
+          const field = document.querySelector(`[data-ua-form=\"${id}\"] [name=text]`);
+          field.value = said;
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+        }";
+    s.run(give, &[json!("Tea"), json!("Milk")]).await?;
+    s.run(
+        "document.querySelector('[data-ua-form=constructor] [value=no]').click();",
+        &[],
+    )
+    .await?;
+    wait_words(s, "[data-ua-tally]", "3 of 3").await?;
+    wait_saved(s).await?;
+    open_document(page, &id).await?;
+    for (id, says) in [
+        ("__proto__", "✓ Tea"),
+        ("constructor", "✓ No"),
+        ("toString", "✓ Milk"),
+    ] {
+        wait_words(s, &format!(".markdown [data-ua=\"{id}\"]"), says).await?;
+    }
+
+    s.run(OFFLINE, &[]).await?;
+    s.run(give, &[json!("Coffee"), json!("Cream")]).await?;
+    wait_words(s, "[data-ua-unsaved]", "not saved").await?;
+    open_document(page, &id).await?;
+    wait_words(s, ".markdown [data-ua=\"__proto__\"]", "✓ Coffee").await?;
+    wait_saved(s).await?;
+    point(s, "[data-ua-bar] [data-ua-act=check]").await?;
+    wait_words(s, "[data-ua-check][open]", "Your answers (3)").await?;
+    point(s, "[data-ua-check] [type=submit]").await?;
+    wait_words(s, "[data-ua-top]", "You submitted your answers as").await?;
+    let sent = last_sent(page, &id).await?;
+    let said: Vec<&Value> = (0..3)
+        .map(|n| &sent["answers"]["questions"][n]["answer"])
+        .collect();
+    ensure(
+        said == [&json!("Coffee"), &json!("no"), &json!("Cream")],
+        || format!("sent {sent}"),
+    )
+}
+
 /// Answers the next request that saves with a refusal of answer `D-2`.
 const REFUSE: &str = "
 const real = window.fetch;
@@ -927,7 +1076,7 @@ async fn what_is_sent_is_what_the_check_showed(page: &Page) -> TestResult<()> {
     // Another answer, given in another window meanwhile.
     s.run(
         "const { csrf, document: id } = document.querySelector('[data-ua-parts]').dataset;
-         const answers = JSON.stringify([{ question: 'D-1', answer: 'Green', comment: '', ago: 0 }]);
+         const answers = JSON.stringify([{ question: 'D-1', answer: 'Green', comment: '', at: Date.now() }]);
          fetch(`/admin/documents/${id}/answers`, { method: 'POST', body: new URLSearchParams({ csrf, file: '', revision: '1', base: '0', answers }) })
            .then(() => window.dispatchEvent(new Event('focus')));",
         &[],
@@ -1188,6 +1337,18 @@ in_both!(
     firefox_accepted_answers_stay_and_the_rest_goes_on,
     "answers-accepted",
     accepted_answers_stay_and_the_rest_goes_on
+);
+in_both!(
+    chrome_a_held_save_undoes_nothing_newer,
+    firefox_a_held_save_undoes_nothing_newer,
+    "answers-held",
+    held_saves
+);
+in_both!(
+    chrome_every_allowed_id_is_answered,
+    firefox_every_allowed_id_is_answered,
+    "answers-ids",
+    every_allowed_id
 );
 in_both!(
     chrome_a_refused_answer_and_a_late_reply,

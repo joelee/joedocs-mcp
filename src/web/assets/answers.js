@@ -99,31 +99,35 @@
 
   // --- Answers the server does not have yet -------------------------------
   // By question: `{ answer, comment, at, revision, refused }`. `answer` is
-  // left out while only the comment changed; `revision` is the one whose
-  // question was answered; `refused` is why the server will not have it.
+  // left out while only the comment changed; `at` is when it was given, by
+  // the server's clock; `revision` is the one whose question was answered;
+  // `refused` is why the server will not have it. A Map, as a question's ID
+  // may be `__proto__`.
   const KEY = `joedocs-answers:${parts.dataset.user}:${parts.dataset.document}:${parts.dataset.file}`;
-  const unsaved = {};
+  const unsaved = new Map();
   const read = () => {
     try {
-      const kept = JSON.parse(localStorage.getItem(KEY));
-      return kept?.answers && typeof kept.answers === "object" ? kept : null;
+      const { base, answers } = JSON.parse(localStorage.getItem(KEY));
+      return { base, answers: new Map(answers) };
     } catch {
       return null;
     }
   };
   // Another tab of this page may keep answers of its own there.
-  const keep = (saved = {}) => {
+  const keep = (saved = []) => {
     const before = read();
-    const answers = before?.base === parts.dataset.base ? before.answers : {};
-    for (const [id, one] of Object.entries(saved)) {
-      if (answers[id]?.at <= one.at) {
-        delete answers[id];
+    const answers = before?.base === parts.dataset.base ? before.answers : new Map();
+    for (const [id, one] of saved) {
+      if (answers.get(id)?.at <= one.at) {
+        answers.delete(id);
       }
     }
-    Object.assign(answers, unsaved);
+    for (const [id, one] of unsaved) {
+      answers.set(id, one);
+    }
     try {
-      if (Object.keys(answers).length) {
-        localStorage.setItem(KEY, JSON.stringify({ base: parts.dataset.base, answers }));
+      if (answers.size) {
+        localStorage.setItem(KEY, JSON.stringify({ base: parts.dataset.base, answers: [...answers] }));
       } else {
         localStorage.removeItem(KEY);
       }
@@ -131,16 +135,16 @@
       // Without storage they are kept while the page is open.
     }
   };
-  const waiting = () => Object.keys(unsaved);
+  const waiting = () => [...unsaved.keys()];
   // Takes `batch`, answers the server has or that are left out, out of what
   // is kept; not one that the person changed since.
   const settle = (batch) => {
     for (const [id, one] of batch) {
-      if (unsaved[id] === one) {
-        delete unsaved[id];
+      if (unsaved.get(id) === one) {
+        unsaved.delete(id);
       }
     }
-    keep(Object.fromEntries(batch));
+    keep(batch);
   };
 
   // --- Painting what the server has not said yet --------------------------
@@ -158,13 +162,13 @@
     const form = open && formOf(open);
     const saved = form?.querySelector("[data-ua-saved]");
     if (saved && !locked() && !isAccepted(form)) {
-      const refused = unsaved[open]?.refused;
+      const refused = unsaved.get(open)?.refused;
       saved.textContent = refused ? `Not saved: ${refused}` : word;
       saved.classList.toggle("ua-trouble", Boolean(refused) || trouble);
     }
     const mark = bar()?.querySelector("[data-ua-unsaved]");
     if (mark) {
-      mark.hidden = !trouble && !waiting().some((id) => unsaved[id].refused);
+      mark.hidden = !trouble && !waiting().some((id) => unsaved.get(id).refused);
     }
   };
   const paintButton = (form) => {
@@ -222,13 +226,13 @@
       say("Not saved: this question takes a number", true);
       return;
     }
-    const before = unsaved[id];
-    unsaved[id] = {
+    const before = unsaved.get(id);
+    unsaved.set(id, {
       ...(answered || before?.answer !== undefined ? { answer: valueOf(form) } : {}),
       comment: commentOf(form),
-      at: Date.now(),
+      at: Math.round(Date.now() + ahead),
       revision: before && !answered ? before.revision : form.dataset.revision,
-    };
+    });
     keep();
     if (answered) {
       paint(form);
@@ -242,6 +246,20 @@
     timer = setTimeout(flush, SAVE_MS);
   };
 
+  // --- The server's clock -------------------------------------------------
+  // How far it is ahead of this device's, in milliseconds. Each reply says
+  // what it showed. The reply was on its way after that, so the largest
+  // difference is the closest one; the first is that of the page itself.
+  const [visit] = performance.getEntriesByType("navigation");
+  let ahead = Number(parts.dataset.now) - performance.timeOrigin - visit.responseStart;
+  const learn = (shown, asked) => {
+    // It showed this no sooner than it was asked. When that cannot be, this
+    // device's clock was set since.
+    const isSet = shown - asked < ahead;
+    const least = shown - Date.now();
+    ahead = isSet ? least : Math.max(ahead, least);
+  };
+
   // --- Talking to the server ----------------------------------------------
   class Refused extends Error {
     constructor(message, status) {
@@ -253,6 +271,7 @@
   const address = (path) => `/admin/documents/${parts.dataset.document}/answers${path}`;
   const request = async (path, fields, options = {}) => {
     const file = parts.dataset.file;
+    const asked = Date.now();
     let response;
     try {
       response = await fetch(fields ? address(path) : `${address(path)}?${new URLSearchParams({ file })}`, {
@@ -272,6 +291,7 @@
     if (!response.ok || !reply) {
       throw new Refused(reply?.error?.message || `the server answered ${response.status}`, response.status);
     }
+    learn((reply.form || reply).now, asked);
     return reply;
   };
   // One request at a time, so that no older reply comes after a newer one.
@@ -297,24 +317,15 @@
       place(parsed(await request("", null, AUTOMATIC)));
     });
 
-  const bodyOf = (batch) => {
-    const now = Date.now();
-    return {
-      revision: batch[0][1].revision,
-      base: parts.dataset.base,
-      answers: JSON.stringify(
-        batch.map(([question, { answer, comment, at }]) => ({
-          question,
-          ...(answer === undefined ? {} : { answer }),
-          comment,
-          ago: Math.max(0, now - at),
-        })),
-      ),
-    };
-  };
+  const bodyOf = (batch) => ({
+    revision: batch[0][1].revision,
+    base: parts.dataset.base,
+    // What is undefined is left out.
+    answers: JSON.stringify(batch.map(([question, { answer, comment, at }]) => ({ question, answer, comment, at }))),
+  });
   // The answers to send next: those given at one revision, the lowest.
   const nextBatch = () => {
-    const left = Object.entries(unsaved).filter(([, one]) => !one.refused);
+    const left = [...unsaved].filter(([, one]) => !one.refused);
     const first = Math.min(...left.map(([, one]) => Number(one.revision)));
     return left.filter(([, one]) => Number(one.revision) === first);
   };
@@ -350,7 +361,7 @@
           alone = true;
         } else if (error.status === 400) {
           const [[id, one]] = batch;
-          if (unsaved[id] === one) {
+          if (unsaved.get(id) === one) {
             one.refused = error.message;
           }
           announce(`${id} is not saved: ${error.message}`);
@@ -425,7 +436,7 @@
   // that what is being typed in it, and the cursor, stay.
   const sync = (now, fresh) => {
     const id = now.dataset.uaForm;
-    const mine = id in unsaved;
+    const mine = unsaved.has(id);
     for (const name of ["given", "needed", "changed"]) {
       if (!mine) {
         now.toggleAttribute(`data-${name}`, name in fresh.dataset);
@@ -490,9 +501,10 @@
           close();
           news.push(`${form.dataset.uaForm} is no longer asked`);
         }
-        if (unsaved[form.dataset.uaForm]?.refused) {
+        const left = unsaved.get(form.dataset.uaForm);
+        if (left?.refused) {
           // Nobody can correct it any more.
-          settle([[form.dataset.uaForm, unsaved[form.dataset.uaForm]]]);
+          settle([[form.dataset.uaForm, left]]);
         }
         form.remove();
       }
@@ -517,8 +529,8 @@
       } else {
         panel().append(put);
       }
-      if (unsaved[id] && !locked()) {
-        fill(put, unsaved[id]);
+      if (unsaved.has(id) && !locked()) {
+        fill(put, unsaved.get(id));
       }
       put.dispatchEvent(new CustomEvent("joedocs:placed", { bubbles: true }));
       if (held) {
@@ -591,7 +603,7 @@
     }
     for (const id of locked() ? [] : waiting()) {
       const form = formOf(id);
-      if (form && unsaved[id].answer !== undefined) {
+      if (form && unsaved.get(id).answer !== undefined) {
         paint(form);
       }
     }
@@ -620,16 +632,16 @@
   };
   const lost = (sent) => {
     const gone = waiting().join(", ");
-    settle(Object.entries(unsaved));
+    settle([...unsaved]);
     tell(`${sent || "Another set of answers"} was sent from another window before this one could save its answers to ${gone}. They are left out.`);
   };
 
   // An agent accepted some answers of `all`, the forms, before what the
   // person changed in them was saved: the accepted ones stay.
   const leaveAccepted = (all) => {
-    const late = all.filter(isAccepted).map((form) => form.dataset.uaForm).filter((id) => id in unsaved);
+    const late = all.filter(isAccepted).map((form) => form.dataset.uaForm).filter((id) => unsaved.has(id));
     if (late.length) {
-      settle(late.map((id) => [id, unsaved[id]]));
+      settle(late.map((id) => [id, unsaved.get(id)]));
       tell(`An agent accepted your ${late.length === 1 ? "answer" : "answers"} to ${late.join(", ")} before a change to ${late.length === 1 ? "it" : "them"} was saved. The accepted ${late.length === 1 ? "answer stays" : "answers stay"}.`);
     }
   };
@@ -784,9 +796,9 @@
       refusal(error);
       problem = `Not sent: ${error.message}.`;
     }
-    const refused = waiting().find((id) => unsaved[id].refused);
+    const refused = waiting().find((id) => unsaved.get(id).refused);
     if (!problem && refused) {
-      problem = `Not sent: the answer to ${refused} is not saved: ${unsaved[refused].refused}.`;
+      problem = `Not sent: the answer to ${refused} is not saved: ${unsaved.get(refused).refused}.`;
     } else if (!problem && !saved) {
       problem = "Not sent: the server does not have all of your answers yet. Try again in a moment.";
     }
@@ -988,10 +1000,12 @@
 
   // --- At the start -------------------------------------------------------
   const kept = read();
+  for (const [id, one] of kept?.answers || []) {
+    unsaved.set(id, one);
+  }
   if (kept?.base === parts.dataset.base) {
-    Object.assign(unsaved, kept.answers);
     leaveAccepted(forms());
-    for (const [id, one] of Object.entries(unsaved)) {
+    for (const [id, one] of unsaved) {
       const form = formOf(id);
       if (form && !locked()) {
         fill(form, one);
@@ -1002,7 +1016,6 @@
     }
     flush();
   } else if (kept) {
-    Object.assign(unsaved, kept.answers);
     lost(parts.dataset.sent);
   }
   paintBar();

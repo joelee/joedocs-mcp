@@ -5,7 +5,7 @@
 use serde_json::json;
 
 use super::answers::{
-    PHONE, TWO, WIDE, in_both, last_sent, open_document, point, tab_to, text, wait_open,
+    NOW, PHONE, TWO, WIDE, in_both, last_sent, open_document, point, tab_to, text, wait_open,
     wait_words, words,
 };
 use super::common::TestResult;
@@ -18,8 +18,8 @@ async fn submit(page: &Page, id: &str) -> TestResult<String> {
     let s = &page.session;
     open_document(page, id).await?;
     let answers = json!([
-        { "question": "D-1", "answer": "Red", "comment": "Not too bright.", "ago": 0 },
-        { "question": "D-2", "answer": "Tea", "comment": "", "ago": 0 },
+        { "question": "D-1", "answer": "Red", "comment": "Not too bright.", "at": NOW },
+        { "question": "D-2", "answer": "Tea", "comment": "", "at": NOW },
     ]);
     s.run(
         "const [answers] = arguments;

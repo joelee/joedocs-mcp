@@ -53,7 +53,7 @@ pub(super) fn send(
         question: (*id).to_owned(),
         answer: Some((*answer).to_owned()),
         comment: (*comment).to_owned(),
-        ago: 0,
+        at: i64::MAX,
     };
     let base = store.answer_form(&user, &page)?.base;
     let changes = answers.iter().map(change).collect();
@@ -521,7 +521,7 @@ async fn no_tool_gives_an_answer_that_was_not_sent() {
             question: "D-02".into(),
             answer: Some("UNSENT-TEXT".into()),
             comment: "UNSENT-TEXT".into(),
-            ago: 0,
+            at: i64::MAX,
         };
         let request = SaveAnswers {
             page,

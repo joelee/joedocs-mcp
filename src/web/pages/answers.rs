@@ -69,9 +69,9 @@ struct GivenIn {
     answer: Option<String>,
     #[serde(default)]
     comment: String,
-    /// How long ago it was given, in milliseconds: browsers' clocks differ
-    /// (D-13).
-    ago: u64,
+    /// When it was given, in milliseconds by the server's clock, which the
+    /// form tells (`now`): browsers' own differ (AMD01-D-06).
+    at: i64,
 }
 
 /// `POST /admin/documents/{id}/answers` with `file`, the `revision` the
@@ -86,7 +86,7 @@ fn save(
 ) -> Result<Response, WebError> {
     let user = user_of(session)?;
     let given: Vec<GivenIn> = serde_json::from_str(request.form("answers").unwrap_or_default())
-        .map_err(|_| invalid("answers must be a JSON list of question, answer, comment and ago"))?;
+        .map_err(|_| invalid("answers must be a JSON list of question, answer, comment and at"))?;
     let save = SaveAnswers {
         page: page_of(request, id)?,
         base: number_of(request, "base")?,
@@ -96,7 +96,7 @@ fn save(
                 question: given.question,
                 answer: given.answer,
                 comment: given.comment,
-                ago: given.ago,
+                at: given.at,
             })
             .collect(),
     };
@@ -217,6 +217,8 @@ struct FormOut<'a> {
     locked: bool,
     /// Changes with anything the form shows. Sending sends it back (D-14).
     state: &'a str,
+    /// The server's time, in milliseconds.
+    now: i64,
     /// The questions that keep the answers from being submitted.
     open: Vec<&'a str>,
     /// Questions the person answered that the file no longer asks.
@@ -237,6 +239,7 @@ impl<'a> FormOut<'a> {
             status: form.status.map(AnswerStatus::as_str),
             locked,
             state: &form.state,
+            now: form.now,
             open: if locked {
                 Vec::new()
             } else {
