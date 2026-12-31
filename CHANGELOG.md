@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
-## [0.7.10] - 2026-12-31
+## [0.7.10] - 2027-01-01
 
 Answer an agent's questions where it asks them. An agent puts its questions in the document they are about, and you answer them on its page, one at a time in a panel beside the text, on a computer or a phone. Your answers are saved as you give them, and the agent gets them as data, not as prose to interpret. The index is not rebuilt, but the database moves to version 20, so going back to 0.7.9 needs the backup: see [0.7.9 to 0.7.10](docs/upgrading.md#079-to-0710).
 
