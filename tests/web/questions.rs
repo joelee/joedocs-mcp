@@ -4,6 +4,8 @@
 use joedocs::document::front_matter::Fields;
 use joedocs::store::{Actor, NewDocument, NewFile};
 
+use super::mistakes::{LINE, MISTAKES};
+use super::old_text::put_in_vault;
 use super::*;
 
 const GOOD: &str = "Now? <!-- ua:D-1 yesno -->\n";
@@ -42,22 +44,9 @@ fn asking(store: &mut Store) -> TestResult<()> {
     Ok(())
 }
 
-/// Puts [`BAD`] in the place of [`GOOD`] in both files, as a `JoeDocs` that did
-/// not check them wrote it.
-fn with_old_mistakes(server: &Server) -> TestResult<()> {
-    let conn = joedocs::db::open(&server.dir.path().join("state/joedocs.db"))?;
-    for (path, table) in [("Note.md", "documents"), ("item.md", "document_files")] {
-        let path = server
-            .dir
-            .path()
-            .join("vault/joedocs/notes/Note")
-            .join(path);
-        let text = std::fs::read_to_string(&path)?.replace(GOOD, BAD);
-        std::fs::write(&path, &text)?;
-        let sum = <sha2::Sha256 as sha2::Digest>::digest(text.as_bytes()).to_vec();
-        conn.execute(&format!("UPDATE {table} SET content_sha256 = ?1"), [sum])?;
-    }
-    Ok(())
+/// The form that saves `text`, as a browser sends it.
+fn saving<'f>(fields: &[(&'f str, &'f str)], text: &'f str) -> Vec<(&'f str, &'f str)> {
+    [fields, &[("content", text)]].concat()
 }
 
 #[tokio::test]
@@ -80,40 +69,61 @@ async fn a_save_with_a_mistake_in_a_marker_is_refused_and_keeps_the_text() -> Te
         (FILES, vec![("path", "two")]),
         (FILES, [[("path", "two")].as_slice(), &uploaded].concat()),
     ];
-    // As a browser sends the text.
-    let text = format!("{BAD}\nMore & more.\n").replace('\n', "\r\n");
-    for (address, mut form) in forms {
-        form.push(("content", &text));
-        let refused = server
-            .post_form(address, &alice, Some(&csrf), &form)
-            .await?;
-        assert_eq!(refused.status, 400, "{address} {form:?}: {}", refused.body);
-        let said = format!("<p class=\"notice error\" role=\"alert\">invalid content: {WRONG}");
-        assert!(
-            refused.body.contains(&said),
-            "{address} {form:?}: {}",
-            refused.body
-        );
-        assert!(
-            refused.body.contains(". Nothing was written</p>"),
-            "{}",
-            refused.body
-        );
-        assert_eq!(
-            field_of(&refused, "content"),
-            format!("{BAD}\nMore & more.\n")
-        );
+    for m in &MISTAKES {
+        let text = format!("{}\nMore & more.\n", m.text);
+        // As a browser sends the text.
+        let sent = text.replace('\n', "\r\n");
+        let said = escaped(&format!(
+            "invalid content: {}. Nothing was written",
+            m.refusal(LINE)
+        ));
+        let notice = format!("<p class=\"notice error\" role=\"alert\">{said}</p>");
+        for (address, fields) in &forms {
+            let form = saving(fields, &sent);
+            let refused = server
+                .post_form(address, &alice, Some(&csrf), &form)
+                .await?;
+            assert_eq!(refused.status, 400, "{address} {form:?}: {}", refused.body);
+            assert!(
+                refused.body.contains(&notice),
+                "{address} {form:?}: {}",
+                refused.body
+            );
+            assert_eq!(field_of(&refused, "content"), text);
+        }
+        let store = beside(&server)?;
+        let note = store.document_info("JD-1")?;
+        assert_eq!((note.revision, note.files), (2, 1), "{}", m.marker);
+        assert!(store.document_info("JD-2").is_err(), "{}", m.marker);
     }
-    let store = beside(&server)?;
-    assert_eq!(store.document_info("JD-1")?.revision, 2);
-    assert!(store.document_info("JD-2").is_err());
-    drop(store);
 
     // With the marker put right, the same page saves it.
-    let good = text.replace("yes/no", "yesno");
-    let form = [("revision", "2"), ("status", "draft"), ("content", &good)];
-    let saved = server.post_form(EDIT, &alice, Some(&csrf), &form).await?;
+    let sent = format!("{GOOD}\nMore & more.\n").replace('\n', "\r\n");
+    let saved = server
+        .post_form(EDIT, &alice, Some(&csrf), &saving(&main, &sent))
+        .await?;
     assert_eq!(saved.status, 303, "{}", saved.body);
+    server.stop().await
+}
+
+/// D-06: only a mistake that the save makes is refused.
+#[tokio::test]
+async fn the_editor_takes_an_edit_beside_each_old_mistake() -> TestResult<()> {
+    let (server, initial, _) = start_with_two_users_configured(|_| {}, asking).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &initial).await?;
+    let mut revision = 2;
+    for m in &MISTAKES {
+        put_in_vault(server.dir.path(), m.text)?;
+        let sent = format!("New.\n\n{}\nMore.\n", m.text).replace('\n', "\r\n");
+        for field in [("status", "draft"), ("file", "item")] {
+            let read = revision.to_string();
+            let form = saving(&[("revision", &read), field], &sent);
+            let saved = server.post_form(EDIT, &alice, Some(&csrf), &form).await?;
+            assert_eq!(saved.status, 303, "{field:?} {}: {}", m.marker, saved.body);
+            revision += 1;
+            assert_eq!(beside(&server)?.document_info("JD-1")?.revision, revision);
+        }
+    }
     server.stop().await
 }
 
@@ -182,7 +192,7 @@ async fn the_preview_says_what_a_save_would_refuse() -> TestResult<()> {
         assert!(!preview(&more, BAD).await?.contains("notice"), "{more:?}");
     }
     // Neither does that of a text which had the mistake before.
-    with_old_mistakes(&server)?;
+    put_in_vault(server.dir.path(), BAD)?;
     let more = format!("{BAD}\nMore.\n");
     for file in [vec![stored, document], vec![stored, document, item]] {
         assert!(!preview(&file, &more).await?.contains("notice"), "{file:?}");

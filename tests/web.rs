@@ -28,6 +28,10 @@ mod approvals;
 mod codes;
 #[path = "web/lights.rs"]
 mod lights;
+#[path = "common/mistakes.rs"]
+mod mistakes;
+#[path = "common/old_text.rs"]
+mod old_text;
 #[path = "web/on_this_page.rs"]
 mod on_this_page;
 #[path = "web/questions.rs"]

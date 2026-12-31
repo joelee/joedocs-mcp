@@ -1,7 +1,11 @@
 use super::*;
 use crate::document::links::{ShownText, body_links, first_heading, without_html_comments};
+use mistakes::{LINE, MISTAKES};
 
-/// The maintainer's mock-up (JD-177 § 9): 19 questions, then 5 mistakes.
+#[path = "../../tests/common/mistakes.rs"]
+mod mistakes;
+
+/// The maintainer's mock-up (JD-177 § 9): 19 questions, then 6 mistakes.
 const SAMPLE: &str = include_str!("../../tests/fixtures/questions/sample.md");
 
 /// The one question of `body`, which has no mistake.
@@ -153,25 +157,26 @@ fn the_sample_has_its_nineteen_questions() {
 #[test]
 fn the_sample_has_its_mistakes() {
     let found = read(SAMPLE);
-    let read: Vec<String> = found
-        .mistakes
-        .iter()
-        .map(|m| format!("{} {}; {}", m.marker, m.message, m.example))
-        .collect();
-    assert_eq!(
-        read,
-        [
-            "<!-- ua:M-01 select:On the icon,Nowhere --> has the word \"the\", which JoeDocs does not know: a choice or a default with a space or a comma goes in double quotes; <!-- ua:M-01 select:\"On the icon\",Nowhere -->",
-            "<!-- ua:M-02 select:Small|Large --> has a bare \"|\", which ends a table's cell: put commas between the choices; <!-- ua:M-02 select:Small,Large -->",
-            "<!-- ua:M-03 dropdown:Monday,Friday --> has the word \"dropdown:Monday,Friday\", which JoeDocs does not know; <!-- ua:M-03 select:Red,Green default:Red -->",
-            "<!-- ua:D-01 --> has the ID D-01, which another question of this file has: give each its own; <!-- ua:D-01-2 -->",
-            "<!-- ua:M-04 required default:2027 --> is required, so it takes no default; <!-- ua:M-04 required -->",
-            "<!-- ua:M-05 yesno --> has no question beside it: write the marker after its question, in the same paragraph, list item, heading or table cell; Shall we do it? <!-- ua:M-05 yesno -->",
-        ]
-    );
-    for m in &found.mistakes {
-        let line = SAMPLE.lines().nth(m.line - 1).unwrap();
-        assert!(line.contains(&m.marker), "{line}");
+    assert_eq!(found.mistakes.len(), MISTAKES.len());
+    for (found, m) in found.mistakes.iter().zip(&MISTAKES) {
+        let said = (found.marker.as_str(), found.message.as_str());
+        assert_eq!(said, (m.marker, m.message));
+        assert_eq!(found.example, m.example);
+        let line = SAMPLE.lines().nth(found.line - 1).unwrap();
+        assert!(line.contains(m.marker), "{line}");
+    }
+}
+
+/// AMD01-REQ-14: the texts that the tests of every way in go through each
+/// make one of them, as the sample does.
+#[test]
+fn each_mistake_has_a_text_of_its_own() {
+    for m in &MISTAKES {
+        assert_eq!(read(m.text).mistakes.len(), 1, "{}", m.text);
+        let line = m.text.lines().nth(LINE - 1).unwrap();
+        assert!(SAMPLE.lines().any(|sample| sample == line), "{line}");
+        let refused = check(None, m.text).unwrap_err().to_string();
+        assert_eq!(refused, m.refusal(LINE));
     }
 }
 

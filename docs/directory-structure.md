@@ -256,6 +256,8 @@
     ├── client.rs           Client mode: login, sessions, prompts, parity with local commands
     ├── common/mod.rs       Shared MCP client and raw HTTP helpers
     ├── common/codes.rs     A wrong authenticator code for web.rs and browser.rs, wrong at any time
+    ├── common/mistakes.rs  Each mistake that a question's marker can have, in a text of its own, for mcp.rs, web.rs and the unit tests
+    ├── common/old_text.rs  Puts such a text in the vault as an older version wrote it, for mcp.rs and web.rs
     ├── common/webdriver.rs The WebDriver client and driver start-up of browser.rs
     ├── deployment.rs       Ignored black-box suite for a running server (just docker-test)
     ├── files.rs            Multi-file documents: files, conflicts, folders, history, search, reindex

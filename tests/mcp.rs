@@ -13,6 +13,10 @@ mod approvals;
 mod common;
 #[path = "mcp/events.rs"]
 mod events;
+#[path = "common/mistakes.rs"]
+mod mistakes;
+#[path = "common/old_text.rs"]
+mod old_text;
 #[path = "mcp/questions.rs"]
 mod questions;
 
