@@ -1646,3 +1646,68 @@ fn every_markdown_help_example_renders_as_it_says() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
 }
+
+/// `body` on the page where its questions are answered, each control as
+/// `[ID]`, with the question's address on it when it has one.
+fn asking(body: &str) -> String {
+    let diagrams = plantuml::Diagrams::default();
+    let control = |id: &str, anchor: Option<&str>| {
+        Some(match anchor {
+            Some(anchor) => format!("<b id=\"{anchor}\">[{id}]</b>"),
+            None => format!("<b>[{id}]</b>"),
+        })
+    };
+    render_asking(body, &Fixed, &diagrams, &control).html
+}
+
+#[test]
+fn a_control_stands_where_its_question_ends() {
+    for (body, html) in [
+        (
+            "Which? <!-- ua:D-1 yesno -->",
+            "<p>Which? <b id=\"q-D-1\">[D-1]</b></p>\n",
+        ),
+        (
+            "- One? <!-- ua:D-1 --> Two? <!-- ua:D-2 -->\n- Three",
+            "<ul>\n<li>One? <b id=\"q-D-1\">[D-1]</b> Two? <b id=\"q-D-2\">[D-2]</b></li>\n<li>Three</li>\n</ul>\n",
+        ),
+        // A marker alone in its paragraph leaves only the address.
+        (
+            "<!-- ua:D-1 -->\n\nLong.\n\nMore? <!-- /ua:D-1 -->",
+            "<span class=\"ua-at\" id=\"q-D-1\"></span>\n<p>Long.</p>\n<p>More? <b>[D-1]</b></p>\n",
+        ),
+        // Not in a comment that is none, nor in code.
+        (
+            "A <!-- note --> `<!-- ua:D-1 -->` b",
+            "<p>A  <code>&lt;!-- ua:D-1 --&gt;</code> b</p>\n",
+        ),
+    ] {
+        assert_eq!(asking(body), html, "{body}");
+    }
+    let heading = asking("## Keep it? <!-- ua:D-1 yesno -->\n\nText.");
+    assert!(heading.contains("id=\"h-keep-it\""), "{heading}");
+    assert!(heading.contains("Keep it? <b id=\"q-D-1\">"), "{heading}");
+    let callout = asking("> [!question] Keep it? <!-- ua:D-1 yesno -->\n> Text.");
+    assert!(callout.contains("[D-1]</b>"), "{callout}");
+}
+
+#[test]
+fn a_question_beside_the_page_repeats_no_id() {
+    let diagrams = plantuml::Diagrams::default();
+    let html = render_question(
+        "## Keep it?\n\nSee [^1].\n\n[^1]: A **note**.",
+        &Fixed,
+        &diagrams,
+    )
+    .html;
+    assert!(!html.contains("id="), "{html}");
+    assert!(html.contains("<strong>note</strong>"), "{html}");
+}
+
+#[test]
+fn the_words_of_a_question_stand_on_one_line() {
+    assert_eq!(
+        plain("Which **one** of `a` and\n[b](https://example.org)?\n\n- x\n- y"),
+        "Which one of a and b? x y"
+    );
+}

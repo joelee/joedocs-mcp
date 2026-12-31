@@ -434,17 +434,37 @@ pub(super) fn apart<'a>(events: Vec<Event<'a>>, signs: &[Sign]) -> Vec<Event<'a>
     out
 }
 
-/// `events`, which [`apart`] made, without the characters, nor the
-/// paragraphs that hold nothing else.
-pub(super) fn without<'a>(events: Vec<Event<'a>>, signs: &[Sign]) -> Vec<Event<'a>> {
+/// What the page has in the place of a marker (JD-179 STEP-10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InPlace {
+    /// Something to see, which can have a paragraph to itself.
+    Shown,
+    /// Only an address: a paragraph with nothing else goes.
+    Address,
+}
+
+/// `events`, which [`apart`] made, without the characters but those of
+/// `kept`, nor the paragraphs that hold nothing else.
+pub(super) fn without<'a>(
+    events: Vec<Event<'a>>,
+    signs: &[Sign],
+    kept: &HashMap<char, InPlace>,
+) -> Vec<Event<'a>> {
     let known: HashSet<char> = signs.iter().map(|sign| sign.mark).collect();
     let mut out: Vec<Event<'a>> = Vec::with_capacity(events.len());
-    // Where an open paragraph starts in `out`, while it holds only markers.
+    // Where an open paragraph starts in `out`, while it holds only markers
+    // with nothing to see in their place, and whether it holds any.
     let mut bare: Option<(usize, bool)> = None;
     for event in events {
-        if is_sign(&event, &known) {
-            if let Some((_, signed)) = &mut bare {
+        if let Some(mark) = sign_of(&event, &known) {
+            let kept = kept.get(&mark);
+            if kept == Some(&InPlace::Shown) {
+                bare = None;
+            } else if let Some((_, signed)) = &mut bare {
                 *signed = true;
+            }
+            if kept.is_some() {
+                out.push(event);
             }
             continue;
         }
@@ -452,7 +472,12 @@ pub(super) fn without<'a>(events: Vec<Event<'a>>, signs: &[Sign]) -> Vec<Event<'
             Event::Start(Tag::Paragraph) => bare = Some((out.len(), false)),
             Event::End(TagEnd::Paragraph) => {
                 if let Some((start, true)) = bare.take() {
-                    out.truncate(start);
+                    let addresses = out.split_off(start);
+                    out.extend(
+                        addresses
+                            .into_iter()
+                            .filter(|event| sign_of(event, &known).is_some()),
+                    );
                     continue;
                 }
             }
@@ -465,11 +490,17 @@ pub(super) fn without<'a>(events: Vec<Event<'a>>, signs: &[Sign]) -> Vec<Event<'
 }
 
 fn is_sign(event: &Event<'_>, known: &HashSet<char>) -> bool {
+    sign_of(event, known).is_some()
+}
+
+/// The character that `event` is alone, when it stands for a marker.
+fn sign_of(event: &Event<'_>, known: &HashSet<char>) -> Option<char> {
     let Event::Text(text) = event else {
-        return false;
+        return None;
     };
     let mut chars = text.chars();
-    chars.next().is_some_and(|c| known.contains(&c)) && chars.next().is_none()
+    let mark = chars.next().filter(|c| known.contains(c))?;
+    chars.next().is_none().then_some(mark)
 }
 
 fn is_blank(event: &Event<'_>) -> bool {

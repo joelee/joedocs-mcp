@@ -4,11 +4,12 @@
 //! (`JD-12`) and quick links (`((JD-12))`, JD-138 D-02 and D-12).
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd, TextMergeStream};
 
+pub(crate) use super::signs::InPlace;
 use super::{FilePath, MAX_KEY_LEN, is_project_key, signs};
 
 /// What a quick link names in its document (JD-138 D-02, D-12).
@@ -353,11 +354,17 @@ impl<'a> ShownText<'a> {
     /// the same events, so the index sees what the page shows.
     #[must_use]
     pub fn events(&self) -> Vec<Event<'_>> {
+        self.events_with(&HashMap::new())
+    }
+
+    /// [`Self::events`], with the markers whose character is in `kept` left
+    /// in, each as a text of that one character.
+    pub(crate) fn events_with(&self, kept: &HashMap<char, InPlace>) -> Vec<Event<'_>> {
         let events = drop_comments(&self.merged_events());
         if self.signs.is_empty() {
             return events;
         }
-        signs::without(signs::apart(events, &self.signs), &self.signs)
+        signs::without(signs::apart(events, &self.signs), &self.signs, kept)
     }
 
     fn merged_events(&self) -> Vec<Event<'_>> {
@@ -370,7 +377,7 @@ impl<'a> ShownText<'a> {
     }
 
     /// The markers with a character in their place.
-    pub(super) fn signs(&self) -> &[Sign] {
+    pub(crate) fn signs(&self) -> &[Sign] {
         &self.signs
     }
 

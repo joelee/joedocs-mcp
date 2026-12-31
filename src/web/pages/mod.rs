@@ -1,6 +1,7 @@
 //! The pages: one module per workspace, each with its handlers and the
 //! Askama structs of its templates.
 
+mod answering;
 mod answers;
 mod approvals;
 mod archive;
@@ -578,7 +579,7 @@ fn said_page(
     match route {
         Route::Comments(id) => comments::list(store, state, request, session, id),
         Route::Approvals(id, route) => approvals::page(store, state, request, session, id, *route),
-        Route::Answers(id, route) => answers::page(store, request, session, id, *route),
+        Route::Answers(id, route) => answers::page(store, state, request, session, id, *route),
         Route::CommentRemove(id, n) => comments::remove(store, request, session, id, *n),
         Route::CommentRestore(id, n) => comments::restore(store, session, id, *n),
         _ => Err(WebError::new(

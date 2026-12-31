@@ -8,6 +8,8 @@
 //! and CI's `browser` job runs that. A failing test keeps a screenshot in
 //! `target/browser-screenshots/`.
 
+#[path = "browser/answers.rs"]
+mod answers;
 #[path = "browser/approvals.rs"]
 mod approvals;
 #[path = "browser/back.rs"]

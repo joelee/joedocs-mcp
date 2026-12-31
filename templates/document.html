@@ -1,5 +1,5 @@
 {% extends "layout.html" %}
-{% block scripts %}{% if needs_pele %}<script src="{{ assets.pele|safe }}" defer></script>{% endif %}{% if live.is_some() %}<script src="{{ assets.document|safe }}" defer></script>{% endif %}{% endblock %}
+{% block scripts %}{% if needs_pele %}<script src="{{ assets.pele|safe }}" defer></script>{% endif %}{% if live.is_some() %}<script src="{{ assets.document|safe }}" defer></script>{% endif %}{% if answering.has_controls() %}<script src="{{ assets.answers|safe }}" defer></script>{% endif %}{% endblock %}
 {% block content %}
 <div class="doc-page" data-doc-page{% if let Some(stream) = live %} data-live="{{ stream }}" data-revision="{{ fetched.document.revision }}"{% endif %}>
 <div class="page-head doc-head">
@@ -120,6 +120,7 @@
   {% if fetched.revision.revision != fetched.document.revision %}
   <p class="notice">You are reading revision {{ fetched.revision.revision }}. <a href="{{ latest_href }}">Read the latest</a>.</p>
   {% endif %}
+  {{ answering.top|safe }}
 </div>
 {% if let Some(map) = link_map %}{% include "link_map.html" %}{% endif %}
 
@@ -142,6 +143,7 @@
 
   <aside class="doc-side">
     <div class="side-tools"><button type="button" class="link" data-folds="open">Expand all</button><button type="button" class="link" data-folds="close">Collapse all</button></div>
+    {{ answering.side|safe }}
     <section class="properties" aria-labelledby="props-heading">
       <details class="side-fold" data-fold="properties" open><summary><h2 id="props-heading">Properties</h2></summary>
       <dl class="facts">
@@ -214,4 +216,5 @@
   </aside>
 </div>
 </div>
+{{ answering.floating|safe }}
 {% endblock %}

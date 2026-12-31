@@ -8,12 +8,12 @@ use serde_json::{Value, json};
 
 use super::*;
 
-const FORM: &str = "/admin/documents/JD-1/answers";
-const SUBMIT: &str = "/admin/documents/JD-1/answers/submit";
-const FEEDBACK: &str = "/admin/documents/JD-1/answers/feedback";
-const REVOKE: &str = "/admin/documents/JD-1/answers/1/revoke";
+pub(super) const FORM: &str = "/admin/documents/JD-1/answers";
+pub(super) const SUBMIT: &str = "/admin/documents/JD-1/answers/submit";
+pub(super) const FEEDBACK: &str = "/admin/documents/JD-1/answers/feedback";
+pub(super) const REVOKE: &str = "/admin/documents/JD-1/answers/1/revoke";
 
-const ASKED: &str = "\
+pub(super) const ASKED: &str = "\
 - Which colour? <!-- ua:D-1 select:Red,Green default:Green -->
 - Phones too? <!-- ua:D-2 yesno required -->
 - How many days? <!-- ua:D-3 type:number default:30 -->
@@ -24,18 +24,18 @@ const ITEM: &str = "Is this item done? <!-- ua:D-1 yesno -->\n";
 
 /// A text no log, audit row, tool or other person may see before it is
 /// sent.
-const SECRET: &str = "Quetzalcoatl";
+pub(super) const SECRET: &str = "Quetzalcoatl";
 
 /// What a request carries: an answer's question, text, comment and age.
-type Given<'a> = (&'a str, Option<&'a str>, &'a str, u64);
+pub(super) type Given<'a> = (&'a str, Option<&'a str>, &'a str, u64);
 
-fn agent() -> Actor {
+pub(super) fn agent() -> Actor {
     Actor::new("mm-claude", "claude-code").with_key("key-1")
 }
 
 /// JD-1, a note at revision 2 whose main file and whose file `item` ask
 /// questions.
-fn asking(store: &mut Store) -> TestResult<()> {
+pub(super) fn asking(store: &mut Store) -> TestResult<()> {
     store.add_project("joedocs", "JD", Some("JoeDocs"))?;
     store.create(
         &agent(),
@@ -61,14 +61,14 @@ fn asking(store: &mut Store) -> TestResult<()> {
 }
 
 /// A person's browser: its session's cookie and form token.
-struct Browser<'a> {
-    server: &'a Server,
-    cookie: String,
-    csrf: String,
+pub(super) struct Browser<'a> {
+    pub(super) server: &'a Server,
+    pub(super) cookie: String,
+    pub(super) csrf: String,
 }
 
 impl<'a> Browser<'a> {
-    async fn of(server: &'a Server, name: &str, password: &str) -> TestResult<Self> {
+    pub(super) async fn of(server: &'a Server, name: &str, password: &str) -> TestResult<Self> {
         let (cookie, csrf, _) = signed_in_as(server, name, password).await?;
         Ok(Self {
             server,
@@ -77,14 +77,14 @@ impl<'a> Browser<'a> {
         })
     }
 
-    async fn post(&self, path: &str, fields: &[(&str, &str)]) -> TestResult<Reply> {
+    pub(super) async fn post(&self, path: &str, fields: &[(&str, &str)]) -> TestResult<Reply> {
         self.server
             .post_form(path, &self.cookie, Some(&self.csrf), fields)
             .await
     }
 
     /// The person's form for the main file.
-    async fn form(&self) -> TestResult<Value> {
+    pub(super) async fn form(&self) -> TestResult<Value> {
         let reply = self.server.get(FORM, Some(&self.cookie)).await?;
         assert_eq!(reply.status, 200, "{}", reply.body);
         json_of(&reply)
@@ -92,7 +92,7 @@ impl<'a> Browser<'a> {
 
     /// Saves `given` in the form as it is now, answered at the latest
     /// revision.
-    async fn save(&self, given: &[Given<'_>]) -> TestResult<Reply> {
+    pub(super) async fn save(&self, given: &[Given<'_>]) -> TestResult<Reply> {
         let form = self.form().await?;
         let fields = [
             ("revision", form["revision"].to_string()),
@@ -104,7 +104,7 @@ impl<'a> Browser<'a> {
     }
 
     /// Sends the form as it is now to `path`.
-    async fn send(&self, path: &str) -> TestResult<Reply> {
+    pub(super) async fn send(&self, path: &str) -> TestResult<Reply> {
         let form = self.form().await?;
         self.send_checked(path, &form).await
     }
@@ -119,7 +119,7 @@ impl<'a> Browser<'a> {
 }
 
 /// `given` as the form field `answers` holds them.
-fn answers(given: &[Given<'_>]) -> String {
+pub(super) fn answers(given: &[Given<'_>]) -> String {
     let given: Vec<Value> = given
         .iter()
         .map(|(question, answer, comment, ago)| {
@@ -130,7 +130,7 @@ fn answers(given: &[Given<'_>]) -> String {
 }
 
 /// The JSON of a reply for a script.
-fn json_of(reply: &Reply) -> TestResult<Value> {
+pub(super) fn json_of(reply: &Reply) -> TestResult<Value> {
     assert_eq!(
         reply.header("content-type"),
         Some("application/json"),
@@ -157,7 +157,7 @@ fn shown<'v>(form: &'v Value, question: &str) -> &'v Value {
 }
 
 /// Replaces the text of JD-1's main file, as its agent does.
-fn rewrite(server: &Server, content: &str) -> TestResult<()> {
+pub(super) fn rewrite(server: &Server, content: &str) -> TestResult<()> {
     let mut store = beside(server)?;
     let expected_revision = store.document_info("JD-1")?.revision;
     store.update(
@@ -280,7 +280,7 @@ const PEOPLE: [(&str, GlobalRole, Option<Role>); 5] = [
 ];
 
 /// [`asking`] with [`PEOPLE`], and their first passwords.
-async fn server_with_people() -> TestResult<(Server, Vec<String>)> {
+pub(super) async fn server_with_people() -> TestResult<(Server, Vec<String>)> {
     let initial = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let keep = Arc::clone(&initial);
     let server = start_full(

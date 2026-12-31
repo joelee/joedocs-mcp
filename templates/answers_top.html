@@ -1,0 +1,34 @@
+<div class="ua-lines" data-ua-head>
+{%- match line -%}
+{%- when Line::Nothing -%}
+{%- when Line::Asks { count, started, first } -%}
+<p class="notice ua-top ua-top-asks" data-ua-top><strong>{{ count }} for you.</strong> <button type="button" class="secondary" data-ua-act="open" data-ua-id="{{ first }}">{% if *started %}Continue{% else %}Start answering{% endif %}</button></p>
+{%- when Line::Waits { count } -%}
+<p class="notice ua-top ua-top-asks" data-ua-top><strong>{{ count }} for an answer.</strong></p>
+{%- when Line::Answered { by, sent, asks, go_on } -%}
+<p class="notice ua-top{% if asks.is_some() %} ua-top-asks{% endif %}" data-ua-top><span class="badge ua-cap {{ sent.capsule.class }}">{{ sent.capsule.word }}</span> <span>
+{%- if let Some((asker, question)) = asks %}{{ asker }} asks about the answers of {{ by }} in <a href="{{ sent.href }}">{{ sent.id }}</a>: <strong>{{ question }}</strong>
+{%- else %}{{ by }} answered these questions in <a href="{{ sent.href }}">{{ sent.id }}</a>.{% endif %}</span>
+{%- if let Some(first) = go_on %} <button type="button" class="secondary" data-ua-act="open" data-ua-id="{{ first }}">Continue</button>{% endif %}</p>
+{%- when Line::Mine { sent, what } -%}
+<p class="notice ua-top{{ what.tone() }}" data-ua-top><span class="badge ua-cap {{ sent.capsule.class }}">{{ sent.capsule.word }}</span> <span>
+{%- match what -%}
+{%- when Mine::Submitted { since } -%}
+You submitted your answers as <a href="{{ sent.href }}">{{ sent.id }}</a>{{ since }}</span> <button type="button" class="secondary" commandfor="ua-revoke" command="show-modal">Amend answers</button>
+{%- when Mine::Accepted { by, since, reply } -%}
+{{ by }} accepted your answers in <a href="{{ sent.href }}">{{ sent.id }}</a>{{ since }}</span> <a class="button secondary" href="{{ reply }}">Add feedback</a>
+{%- when Mine::Returned { by, question } -%}
+{{ by }} asks about your answers in <a href="{{ sent.href }}">{{ sent.id }}</a>: <strong>{{ question }}</strong></span> <button type="button" class="secondary" commandfor="ua-revoke" command="show-modal">Amend answers</button>
+{%- when Mine::Feedback { open, first } -%}
+You sent feedback as <a href="{{ sent.href }}">{{ sent.id }}</a>. {% if let Some(first) = first %}{{ open }} still open.</span> <button type="button" class="secondary" data-ua-act="open" data-ua-id="{{ first }}">Continue</button>{% else %}Nothing is open any more.</span> <button type="button" class="secondary" data-ua-act="check">Submit answers</button>{% endif %}
+{%- when Mine::Revoked { started, first } -%}
+You revoked <a href="{{ sent.href }}">{{ sent.id }}</a>.{% if *started %} Its answers are filled in: correct them and submit again.{% endif %}</span> <button type="button" class="secondary" data-ua-act="open" data-ua-id="{{ first }}">{% if *started %}Continue{% else %}Start answering{% endif %}</button>
+{%- when Mine::Outdated { what, revision, first } -%}
+{% if what.is_empty() %}The questions changed{% else %}{{ what }}{% endif %} since your answers in <a href="{{ sent.href }}">{{ sent.id }}</a> (revision {{ revision }}).{% if let Some(first) = first %}</span> <button type="button" class="secondary" data-ua-act="open" data-ua-id="{{ first }}">Look at them</button>{% else %} You have looked at all of them.</span> <button type="button" class="secondary" data-ua-act="check">Submit again</button>{% endif %}
+{%- endmatch -%}
+</p>
+{%- endmatch -%}
+{%- if !others.is_empty() -%}
+<p class="notice ua-top ua-top-asks" data-ua-others><span>{% for other in others %}{% if !loop.first %}, {% endif %}{{ other.what }} in <a href="{{ other.href }}">{{ other.file }}</a>{% endfor %}.</span></p>
+{%- endif -%}
+</div>

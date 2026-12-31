@@ -22,6 +22,7 @@
 //! no element, attribute or URL scheme this module did not write.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -34,8 +35,10 @@ pub use crate::document::headings::Heading;
 use crate::document::headings::{self, Headings, slug};
 use crate::document::keys::KeyList;
 use crate::document::links::{
-    QuickLink, QuickParse, ShownText, document_id_at, highlight_parts, quick_link_at, tag_at,
+    InPlace, QuickLink, QuickParse, ShownText, document_id_at, highlight_parts, quick_link_at,
+    tag_at,
 };
+use crate::document::questions;
 use crate::store::{LinkFiles, TextLink};
 
 /// Where a wiki link points.
@@ -167,14 +170,143 @@ pub fn render_with(
     let body = front_matter::split(markdown).map_or(markdown, |(_, body)| body);
     let shown = ShownText::of(body);
     let events = shown.events();
+    let headings = headings::headings(&events);
+    let items = events.into_iter().map(Item::Md).collect();
+    written(items, headings, true, resolver, diagrams)
+}
+
+/// What the document page shows for the question with an ID where it ends;
+/// `None` for nothing to see. The control of a question in one place takes
+/// the second argument as its element's `id`.
+pub(crate) type Controls<'c> = &'c dyn Fn(&str, Option<&str>) -> Option<String>;
+
+/// The `id` of the element where a page shows question `id`.
+pub(crate) fn question_anchor(id: &str) -> String {
+    format!("q-{id}")
+}
+
+/// [`render_with`], for the page where the questions are answered (JD-179
+/// REQ-03): each has its address where it starts, and its control, HTML
+/// that `controls` writes from escaped parts, where it ends.
+#[must_use]
+pub(crate) fn render_asking(
+    markdown: &str,
+    resolver: &dyn Resolver,
+    diagrams: &plantuml::Diagrams,
+    controls: Controls<'_>,
+) -> Rendered {
+    let body = front_matter::split(markdown).map_or(markdown, |(_, body)| body);
+    let shown = ShownText::of(body);
+    let headings = headings::headings(&shown.events());
+    let places = places(body, &shown, controls);
+    let kept = places.iter().map(|(mark, (kept, _))| (*mark, *kept));
+    let items = shown
+        .events_with(&kept.collect())
+        .into_iter()
+        .map(|event| match placed(&event, &places) {
+            Some(html) => Item::Own(html.to_owned()),
+            None => Item::Md(event),
+        })
+        .collect();
+    written(items, headings, true, resolver, diagrams)
+}
+
+/// The Markdown of a question, `text`, rendered to stand on the page beside
+/// the question itself: without the `id`s that the page has already.
+#[must_use]
+pub(crate) fn render_question(
+    text: &str,
+    resolver: &dyn Resolver,
+    diagrams: &plantuml::Diagrams,
+) -> Rendered {
+    let shown = ShownText::of(text);
+    let items = shown.events().into_iter().map(Item::Md).collect();
+    written(items, Vec::new(), false, resolver, diagrams)
+}
+
+/// The words of `markdown` on one line, without its marks.
+#[must_use]
+pub(crate) fn plain(markdown: &str) -> String {
+    let mut text = String::new();
+    for event in ShownText::of(markdown).events() {
+        match event {
+            Event::Text(part) | Event::Code(part) | Event::Html(part) | Event::InlineHtml(part) => {
+                text.push_str(&part);
+            }
+            Event::SoftBreak
+            | Event::HardBreak
+            | Event::Start(Tag::Paragraph | Tag::Item | Tag::TableCell | Tag::CodeBlock(_))
+            | Event::End(TagEnd::Item | TagEnd::Paragraph | TagEnd::Heading(_)) => text.push(' '),
+            _ => {}
+        }
+    }
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// What stands in the place of a marker: whether it can be seen, and its
+/// HTML.
+type Places = HashMap<char, (InPlace, String)>;
+
+/// What `controls` puts in the text `shown` of `body`, by the character of
+/// the marker it replaces.
+fn places(body: &str, shown: &ShownText<'_>, controls: Controls<'_>) -> Places {
+    let marks: HashMap<usize, char> = shown
+        .signs()
+        .iter()
+        .map(|sign| (sign.at.start, sign.mark))
+        .collect();
+    let mut places = Places::new();
+    let mut put = |at: usize, kept: InPlace, html: String| {
+        if let Some(mark) = marks.get(&at) {
+            places.insert(*mark, (kept, html));
+        }
+    };
+    for question in questions::read(body).questions {
+        let anchor = question_anchor(&question.id);
+        let address = || format!("<span class=\"ua-at\" id=\"{}\"></span>", escape(&anchor));
+        let starts = question.at.start;
+        if let Some(ends) = question.ends {
+            put(starts, InPlace::Address, address());
+            if let Some(control) = controls(&question.id, None) {
+                put(ends.start, InPlace::Shown, control);
+            }
+        } else if let Some(control) = controls(&question.id, Some(&anchor)) {
+            put(starts, InPlace::Shown, control);
+        } else {
+            put(starts, InPlace::Address, address());
+        }
+    }
+    places
+}
+
+/// The HTML that `places` has for the marker `event` stands for.
+fn placed<'p>(event: &Event<'_>, places: &'p Places) -> Option<&'p str> {
+    let Event::Text(text) = event else {
+        return None;
+    };
+    let mut chars = text.chars();
+    let (_, html) = places.get(&chars.next()?)?;
+    chars.next().is_none().then_some(html)
+}
+
+/// Writes `items` out, whose headings are `headings`; without `anchors`,
+/// no element gets an `id`.
+fn written(
+    items: Vec<Item<'_>>,
+    headings: Vec<Heading>,
+    anchors: bool,
+    resolver: &dyn Resolver,
+    diagrams: &plantuml::Diagrams,
+) -> Rendered {
     let mut renderer = Renderer {
         resolver,
         plantuml_url: diagrams.server_url().trim_end_matches('/'),
         draw_here: matches!(diagrams, plantuml::Diagrams::Cli(_)),
         diagrams: Vec::new(),
-        out: Vec::with_capacity(events.len()),
-        headings: headings::headings(&events),
+        out: Vec::with_capacity(items.len()),
+        headings,
         headings_shown: 0,
+        anchors,
         needs_pele: false,
         needs_highlight: false,
         closings: Vec::new(),
@@ -184,7 +316,7 @@ pub fn render_with(
         paragraphs: 0,
         items: 0,
     };
-    renderer.run(events.into_iter().map(Item::Md).collect());
+    renderer.run(items);
     let mut html = String::new();
     pulldown_cmark::html::push_html(&mut html, renderer.out.into_iter());
     Rendered {
@@ -211,6 +343,10 @@ enum Quote {
     Callout { folds: bool },
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "two say how to render, two what the page needs"
+)]
 struct Renderer<'r, 'a> {
     resolver: &'r dyn Resolver,
     plantuml_url: &'r str,
@@ -221,6 +357,8 @@ struct Renderer<'r, 'a> {
     /// The body's headings, and how many of them are written.
     headings: Vec<Heading>,
     headings_shown: usize,
+    /// Whether elements get an `id`.
+    anchors: bool,
     needs_pele: bool,
     needs_highlight: bool,
     /// How to close each open link: `</a>`, `</span>` or nothing.
@@ -338,6 +476,11 @@ impl<'a> Renderer<'_, 'a> {
     /// (Q-48).
     fn line_structure(&mut self, event: Event<'a>) {
         let event = match event {
+            Event::Start(Tag::FootnoteDefinition(_)) | Event::End(TagEnd::FootnoteDefinition)
+                if !self.anchors =>
+            {
+                return;
+            }
             Event::Start(Tag::Paragraph) => {
                 self.paragraphs += 1;
                 event

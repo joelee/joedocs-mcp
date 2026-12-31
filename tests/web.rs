@@ -16,6 +16,8 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 
+#[path = "web/answering.rs"]
+mod answering;
 #[path = "web/answers.rs"]
 mod answers;
 #[path = "web/approvals.rs"]
@@ -11771,8 +11773,9 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
     }
     // JD-137 added the Remove and Restore dialogs of a comment; JD-141 the
     // editor's quick-link picker and Revert, and its amendment 01 the
-    // Markdown help; JD-159's amendment 01 Upload.
-    assert_eq!(dialogs, 31, "every dialog is checked");
+    // Markdown help; JD-159's amendment 01 Upload; JD-179 the check before
+    // sending answers, and Revoke.
+    assert_eq!(dialogs, 33, "every dialog is checked");
     Ok(())
 }
 

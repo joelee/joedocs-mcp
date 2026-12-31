@@ -832,3 +832,12 @@ fn the_characters_in_the_place_of_markers_never_show() {
     }
     assert!(asked > 300, "{asked}");
 }
+
+#[test]
+fn a_question_knows_where_its_closing_marker_is() {
+    let body = "<!-- ua:D-1 --> Long.\n\nMore? <!-- /ua:D-1 -->\n\nShort? <!-- ua:D-2 -->";
+    let found = read(body).questions;
+    let ends = |n: usize| found[n].ends.clone().map(|at| &body[at]);
+    assert_eq!(ends(0), Some("<!-- /ua:D-1 -->"));
+    assert_eq!(ends(1), None);
+}

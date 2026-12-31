@@ -1230,8 +1230,10 @@
   }
 
   // Signing out removes every editor draft kept in this browser (JD-141
-  // D-12): `joedocs-draft:` keys, which `editor.js` writes; and every list
-  // of earlier searches (JD-164 AMD01-D-10): `joedocs-searches:` keys.
+  // D-12): `joedocs-draft:` keys, which `editor.js` writes; every list of
+  // earlier searches (JD-164 AMD01-D-10): `joedocs-searches:` keys; and the
+  // answers the server does not have yet (JD-179 D-13): `joedocs-answers:`
+  // keys, which `answers.js` writes.
   document.addEventListener("submit", (event) => {
     const form = event.target;
     if (!(form instanceof HTMLFormElement) || form.getAttribute("action") !== "/admin/logout") {
@@ -1241,7 +1243,7 @@
       const kept = [];
       for (let i = 0; i < localStorage.length; i += 1) {
         const key = localStorage.key(i);
-        if (key?.startsWith("joedocs-draft:") || key?.startsWith("joedocs-searches:")) {
+        if (key?.startsWith("joedocs-draft:") || key?.startsWith("joedocs-searches:") || key?.startsWith("joedocs-answers:")) {
           kept.push(key);
         }
       }
@@ -1980,6 +1982,15 @@
       setUpSorting(region);
       setUpFiles(region);
       setUpPanel(region);
+    }
+  });
+  // answers.js put a part of the page in place.
+  document.addEventListener("joedocs:placed", (event) => {
+    if (event.target instanceof Element) {
+      drawDiagrams(event.target);
+      highlightCode(event.target);
+      expandImages(event.target);
+      setUpPanel(event.target);
     }
   });
 

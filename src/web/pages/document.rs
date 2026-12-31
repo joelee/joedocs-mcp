@@ -18,6 +18,7 @@ use super::super::on_this_page::{Listed, listed};
 use super::super::plantuml::Diagrams;
 use super::super::quick_links::QuickLinks;
 use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
+use super::answering::{self, Answering};
 use super::view::SessionView;
 use super::{Chrome, Section, actor, link, refused_with_link};
 use crate::document::front_matter::{self, SERVER_OWNED};
@@ -269,6 +270,8 @@ struct DocumentPage<'a> {
     /// What the document asks (JD-173 REQ-01), on the latest revision: on
     /// the main page every file's request, on a file's page its own.
     outstanding: super::approvals::Outstanding,
+    /// What the page shows of the questions of its text (JD-179 REQ-03).
+    answering: Answering,
 }
 
 impl DocumentPage<'_> {
@@ -581,10 +584,10 @@ pub(crate) fn view(
     let files = listed_files(store, document, version)?;
     let view = &session.view;
     let resolver = StoreResolver::of(store, document, view);
-    let rendered = if source {
-        markdown::Rendered::default()
+    let (answering, rendered) = if source {
+        (Answering::default(), markdown::Rendered::default())
     } else {
-        render_body(store, state, &fetched.markdown, &resolver)
+        render_page(store, state, session, &fetched, file, &resolver)?
     };
     let link_map = page_link_map(store, session, &fetched, file, &resolver, &rendered, source)?;
     let fields = front_matter::parse(&fetched.markdown)
@@ -659,6 +662,7 @@ pub(crate) fn view(
         comments_tab: super::comments::tab(store, &document.id),
         approvals_tab: super::approvals::tab(store, &document.id),
         outstanding: super::approvals::outstanding(store, session, document, file, pinned),
+        answering,
         fetched: &fetched,
     };
     let needs_pele = page.needs_pele;
@@ -753,7 +757,46 @@ pub(crate) fn render_body(
     markdown: &str,
     resolver: &StoreResolver<'_>,
 ) -> markdown::Rendered {
-    let mut rendered = markdown::render_with(markdown, resolver, &state.options.diagrams);
+    let rendered = markdown::render_with(markdown, resolver, &state.options.diagrams);
+    kept(store, state, rendered)
+}
+
+/// The text of `fetched`, and what its page has for answering its
+/// questions: only the latest revision asks (JD-179 REQ-03).
+fn render_page(
+    store: &Store,
+    state: &WebState,
+    session: &Session,
+    fetched: &Fetched,
+    file: Option<&str>,
+    resolver: &StoreResolver<'_>,
+) -> Result<(Answering, markdown::Rendered), WebError> {
+    let document = &fetched.document;
+    if fetched.revision.revision != document.revision {
+        let rendered = render_body(store, state, &fetched.markdown, resolver);
+        return Ok((Answering::default(), rendered));
+    }
+    let answering = answering::of(store, state, session, document, file, resolver)?;
+    let rendered = render_asking(store, state, &fetched.markdown, resolver, &answering);
+    Ok((answering, rendered))
+}
+
+/// [`render_body`] for the latest revision's page, with what `answering`
+/// shows of each question.
+fn render_asking(
+    store: &Store,
+    state: &WebState,
+    markdown: &str,
+    resolver: &StoreResolver<'_>,
+    answering: &Answering,
+) -> markdown::Rendered {
+    let controls = |id: &str, anchor: Option<&str>| answering.control(id, anchor);
+    let rendered = markdown::render_asking(markdown, resolver, &state.options.diagrams, &controls);
+    kept(store, state, rendered)
+}
+
+/// `rendered`, with its `PlantUML` sources saved.
+fn kept(store: &Store, state: &WebState, mut rendered: markdown::Rendered) -> markdown::Rendered {
     // With `admin.web_code_highlighting` off, no page offers highlight.js
     // (JD-141 amendment 01 D-10).
     rendered.needs_highlight &= state.options.code_highlighting;

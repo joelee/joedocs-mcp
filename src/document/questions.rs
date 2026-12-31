@@ -39,6 +39,9 @@ pub struct Question {
     pub text: String,
     /// Where the body writes its marker.
     pub at: Range<usize>,
+    /// Where the body writes the marker that closes it, for a question
+    /// longer than one paragraph.
+    pub ends: Option<Range<usize>>,
     /// The line of the body its marker is on, from 1.
     pub line: usize,
 }
@@ -932,13 +935,13 @@ impl<'t> Reader<'t> {
         for (n, role) in self.markers.iter().enumerate() {
             let at = &self.shown.signs()[n].at;
             let written = &self.body[at.clone()];
-            let (marker, asked) = match role {
+            let (marker, ends, asked) = match role {
                 None | Some(Role::Closes { wrong: None }) => continue,
                 Some(Role::Closes { wrong: Some(wrong) }) => {
                     found.mistakes.push(wrong.clone().at(self.body, at));
                     continue;
                 }
-                Some(Role::Opens { marker, .. }) => (marker, asked[n].take()),
+                Some(Role::Opens { marker, ends, .. }) => (marker, *ends, asked[n].take()),
             };
             found.count += 1;
             if found.count == MAX_QUESTIONS + 1 {
@@ -963,6 +966,7 @@ impl<'t> Reader<'t> {
                     required: marker.required,
                     text,
                     at: at.clone(),
+                    ends: ends.map(|last| self.shown.signs()[last].at.clone()),
                     line: line_of(self.body, at.start),
                 }),
             }

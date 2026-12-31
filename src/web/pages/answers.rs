@@ -8,27 +8,28 @@ use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 
 use super::users::user_of;
-use super::{actor, link, refused_with_link};
+use super::{actor, answering, link, refused_with_link};
 use crate::store::{
     AnswerChange, AnswerForm, AnswerFrom, AnswerPage, AnswerStatus, AnsweredFile, EarlierAnswer,
     FormQuestion, SaveAnswers, SendAnswers, Store,
 };
-use crate::web::{AnswersRoute, Session, WebError, WebRequest, redirect};
+use crate::web::{AnswersRoute, Session, WebError, WebRequest, WebState, redirect};
 
 /// Runs `route` on document `id`. The caller has checked that the person
 /// may comment on it.
 pub(crate) fn page(
     store: &mut Store,
+    state: &WebState,
     request: &WebRequest,
     session: &Session,
     id: &str,
     route: AnswersRoute,
 ) -> Result<Response, WebError> {
     match route {
-        AnswersRoute::Form => form(store, request, session, id),
-        AnswersRoute::Save => save(store, request, session, id),
-        AnswersRoute::Submit => send(store, request, session, id, false),
-        AnswersRoute::Feedback => send(store, request, session, id, true),
+        AnswersRoute::Form => form(store, state, request, session, id),
+        AnswersRoute::Save => save(store, state, request, session, id),
+        AnswersRoute::Submit => send(store, state, request, session, id, false),
+        AnswersRoute::Feedback => send(store, state, request, session, id, true),
         AnswersRoute::Revoke(number) => revoke(store, session, id, number),
     }
 }
@@ -37,6 +38,7 @@ pub(crate) fn page(
 /// the main one: the person's form as it is now.
 fn form(
     store: &Store,
+    state: &WebState,
     request: &WebRequest,
     session: &Session,
     id: &str,
@@ -53,7 +55,8 @@ fn form(
     let form = store
         .answer_form(&user.id, &page)
         .map_err(|e| WebError::from_store(&e))?;
-    Ok(axum::Json(FormOut::of(&form)).into_response())
+    let parts = answering::parts(store, state, session, &form)?;
+    Ok(axum::Json(FormOut::of(&form, parts)).into_response())
 }
 
 /// One answer of the form field `answers`.
@@ -76,6 +79,7 @@ struct GivenIn {
 /// for the person, and gives back the form.
 fn save(
     store: &mut Store,
+    state: &WebState,
     request: &WebRequest,
     session: &Session,
     id: &str,
@@ -99,7 +103,8 @@ fn save(
     let form = store
         .save_answers(&actor(session).with_user(&user.id), &save)
         .map_err(|e| WebError::from_store(&e))?;
-    Ok(axum::Json(FormOut::of(&form)).into_response())
+    let parts = answering::parts(store, state, session, &form)?;
+    Ok(axum::Json(FormOut::of(&form, parts)).into_response())
 }
 
 /// `POST /admin/documents/{id}/answers/submit` and `/feedback`, with
@@ -107,6 +112,7 @@ fn save(
 /// answers as a comment, and gives back its ID and the form.
 fn send(
     store: &mut Store,
+    state: &WebState,
     request: &WebRequest,
     session: &Session,
     id: &str,
@@ -125,9 +131,10 @@ fn send(
     let form = store
         .answer_form(&user.id, &page)
         .map_err(|e| WebError::from_store(&e))?;
+    let parts = answering::parts(store, state, session, &form)?;
     Ok(axum::Json(SentOut {
         comment_id: &sent.comment_id,
-        form: FormOut::of(&form),
+        form: FormOut::of(&form, parts),
     })
     .into_response())
 }
@@ -206,10 +213,12 @@ struct FormOut<'a> {
     /// Questions the person answered that the file no longer asks.
     gone: &'a [String],
     questions: Vec<QuestionOut<'a>>,
+    /// The parts of the page that show all this, as HTML.
+    parts: String,
 }
 
 impl<'a> FormOut<'a> {
-    fn of(form: &'a AnswerForm) -> Self {
+    fn of(form: &'a AnswerForm, parts: String) -> Self {
         let locked = form.is_locked();
         Self {
             document_id: &form.document_id,
@@ -226,6 +235,7 @@ impl<'a> FormOut<'a> {
             },
             gone: &form.gone,
             questions: form.questions.iter().map(QuestionOut::of).collect(),
+            parts,
         }
     }
 }

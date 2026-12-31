@@ -1,0 +1,110 @@
+<div class="ua-parts" data-ua-parts data-document="{{ view.id }}" data-file="{{ view.file }}" data-user="{{ view.user }}" data-csrf="{{ view.csrf }}" data-revision="{{ view.form.revision }}" data-base="{{ view.form.base }}" data-state="{{ view.form.state }}" data-comments="{{ view.comments }}"{% if let Some(sent) = view.sent %} data-sent="{{ sent.id }}"{% endif %}{% if view.locked %} data-locked{% endif %}>
+{% if view.total > 0 %}
+<section class="ua-bar" aria-label="Your answers" data-ua-bar{% if !view.started || view.locked %} hidden{% endif %}>
+  <p class="ua-tally"><span class="ua-wide">Answered: </span><strong data-ua-tally>{{ view.done }} of {{ view.total }}</strong><span class="ua-unsaved" data-ua-unsaved hidden>not saved</span></p>
+  <button type="button" class="secondary" data-ua-act="back" aria-label="Previous question" title="Previous question">‹</button>
+  <button type="button" class="secondary" data-ua-act="on" aria-label="Next question" title="Next question">›</button>
+  <button type="button" class="secondary" data-ua-act="unanswered" aria-label="Next unanswered question"{% if view.done == view.total %} aria-disabled="true"{% endif %}><span class="ua-wide">Next unanswered</span><span class="ua-slim">Next open</span></button>
+  <button type="button" data-ua-act="check"{% if !view.open.is_empty() %} class="ua-dim" title="{{ view.still_open() }}"{% endif %}>Submit<span class="ua-wide"> answers</span></button>
+</section>
+<section class="ua-panel" role="dialog" aria-label="Answer a question" data-ua-panel hidden>
+{% for q in view.questions %}
+<form class="ua-form" data-ua-form="{{ q.id }}" data-asked="{{ q.asked }}" data-revision="{{ view.form.revision }}" data-place="{{ q.number }}/{{ q.total }}"{% if q.required %} data-required{% endif %}{% if q.given %} data-given{% endif %}{% if q.needed %} data-needed{% endif %}{% if q.changed %} data-changed{% endif %} hidden>
+  <div class="ua-head">
+    <p class="ua-count" tabindex="-1">Question {{ q.number }} of {{ q.total }} <code>{{ q.id }}</code>{% if q.required && !view.locked %} <span class="ua-tag ua-needed">Needed</span>{% endif %}</p>
+    <button type="button" class="secondary ua-close" data-ua-act="close" aria-label="Close" title="Close (Esc)">×</button>
+  </div>
+  <div class="markdown ua-question"{% if let Some(src) = q.highlight %} data-highlight-src="{{ src|safe }}"{% endif %}>{{ q.html|safe }}</div>
+  {% if view.locked %}
+  <div class="ua-sealed">
+    {% if let Some(sent) = view.sent %}<p><span class="badge ua-cap {{ sent.capsule.class }}">{{ sent.capsule.word }}</span> in <a href="{{ sent.href }}">{{ sent.id }}</a></p>{% endif %}
+    <p class="ua-given"><strong>{% if q.said.trim().is_empty() %}No answer{% else %}{{ q.said }}{% endif %}</strong>{% if q.is_suggested() %} (suggested, not confirmed){% endif %}</p>
+    {% if !q.comment.trim().is_empty() %}<p class="hint">Comment: {{ q.comment }}</p>{% endif %}
+    {% if view.accepted %}<p class="hint">Accepted answers stay as they are until the agent changes the questions.</p>
+    {% else if view.sent.is_some() %}<p><button type="button" class="secondary" commandfor="ua-revoke" command="show-modal">Amend answers</button></p>{% endif %}
+  </div>
+  {% else %}
+  {% if let Some(earlier) = q.earlier %}
+  <div class="notice warn ua-stale">
+    <p><strong>{% if earlier.was.is_some() || earlier.fits %}This question changed after you answered it{% else %}Your answer does not fit this question{% endif %}</strong> (at revision {{ earlier.revision }}).</p>
+    {% if let Some(was) = earlier.was %}<p>It was: {{ was }}</p>{% endif %}
+    {% if earlier.fits %}<p>Your answer then, <strong>{{ earlier.said }}</strong>, is filled in{% if earlier.gone %} as your own, as it is no longer one of the choices{% endif %}. {% if q.is_last() %}Finish{% else %}Next{% endif %} keeps it.</p>
+    {% else %}<p>You answered: <strong>{{ earlier.said }}</strong></p>
+    <p>It cannot be kept: this question takes {{ earlier.takes }}. Please answer it again.</p>
+    <p><button type="button" class="secondary" data-ua-act="move" data-ua-text="{{ earlier.said }}">Move it to my comment</button></p>{% endif %}
+  </div>
+  {% endif %}
+  <fieldset class="ua-answer"><legend class="visually-hidden">{{ q.words }}</legend>
+  {% if q.kind == "yesno" || q.kind == "select" || q.kind == "select-strict" %}<div class="ua-choices">
+    {% for choice in q.choices %}<label class="ua-choice" for="ua-{{ q.id }}-{{ loop.index }}"><input type="radio" id="ua-{{ q.id }}-{{ loop.index }}" name="answer" value="{{ choice.value }}" autocomplete="off"{% if choice.checked %} checked{% endif %}><span data-ua-label>{{ choice.label }}</span>{% if choice.suggested %}<span class="ua-tag">Suggested</span>{% endif %}</label>
+    {% endfor %}{% if let Some(own) = q.own %}<div class="ua-choice"><label for="ua-{{ q.id }}-other"><input type="radio" id="ua-{{ q.id }}-other" name="answer" value="" data-ua-other autocomplete="off"{% if own.checked %} checked{% endif %}><span>Other</span></label><input type="text" name="own" maxlength="10000" aria-label="Your own answer" placeholder="Your own answer" autocomplete="off" value="{{ own.value }}"></div>{% endif %}
+  </div>
+  {% else %}<div class="ua-field">
+    {% if q.kind == "number" %}<input type="number" name="text" inputmode="decimal" step="any" aria-label="Your answer" autocomplete="off" value="{{ q.answer }}">{% else %}<textarea name="text" rows="3" maxlength="10000" aria-label="Your answer" autocomplete="off">
+{{ q.answer }}</textarea>{% endif %}
+    {% if let Some(suggestion) = q.suggestion %}<p class="hint ua-suggest">Suggested: <strong>{{ suggestion }}</strong></p>{% endif %}
+  </div>{% endif %}
+  </fieldset>
+  <details class="ua-note"{% if !q.comment.is_empty() %} open{% endif %}><summary>Add a comment</summary><textarea name="comment" rows="2" maxlength="10000" aria-label="Your comment" placeholder="Anything the agent should know" autocomplete="off">
+{{ q.comment }}</textarea></details>
+  {% endif %}
+  <div class="ua-foot">
+    <span class="hint ua-saved" data-ua-saved>{% if !view.locked %}Saved as you answer{% endif %}</span>
+    {% if q.number > 1 %}<button type="button" class="secondary" data-ua-act="previous">Previous</button>{% endif %}
+    <button type="submit">{% if !q.is_last() %}Next{% else if view.locked %}Close{% else %}Finish{% endif %}</button>
+  </div>
+</form>
+{% endfor %}
+</section>
+{% if view.locked && !view.accepted %}{% if let Some(sent) = view.sent %}
+<dialog id="ua-revoke" aria-labelledby="ua-revoke-heading">
+  <form method="post" action="{{ sent.revoke }}" class="stack" data-busy="Revoking…" data-ua-revoke>
+    <h2 id="ua-revoke-heading">Revoke {{ sent.id }}?</h2>
+    <p>The agent stops using these answers now. The comment stays, marked Revoked, and its answers are filled in for you to correct and submit again.</p>
+    <input type="hidden" name="csrf" value="{{ view.csrf }}">
+    <div class="dialog-actions">
+      <button type="button" class="secondary" commandfor="ua-revoke" command="close">Cancel</button>
+      <button type="submit" autofocus>Revoke and amend</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}{% endif %}
+{% if !view.locked %}
+<dialog id="ua-check" class="wide" aria-labelledby="ua-check-heading" data-ua-check data-state="{{ view.form.state }}" data-revision="{{ view.form.revision }}">
+  <form class="stack">
+    <h2 id="ua-check-heading">Check your answers</h2>
+    <div class="ua-rows" tabindex="0" role="group" aria-label="Your answers">
+    {% for group in view.groups() %}
+    <section class="ua-group ua-group-{{ group.name }}" aria-labelledby="ua-group-{{ group.name }}">
+      <h3 id="ua-group-{{ group.name }}">{{ group.title }} ({{ group.questions.len() }})</h3>
+      {% if group.name == "suggested" %}<p class="hint">Sent marked as not confirmed by you. Open one and press Next to make it yours.</p>{% endif %}
+      <ul>
+        {% for q in group.questions %}
+        <li data-ua-row="{{ q.id }}">
+          <p class="ua-row-q"><code>{{ q.id }}</code> {{ q.words }}</p>
+          <p class="ua-row-a">{% if q.is_own() %}<strong>{{ q.said }}</strong>{% else if q.is_suggested() || q.is_previous() %}<span>{{ q.said }}</span>{% else if q.changed %}<span>Changed since you answered it</span>{% else %}<span>No answer{% if q.required %} (needed){% endif %}</span>{% endif %}
+            {% if q.is_previous() %}<button type="button" class="link" data-ua-act="keep" data-ua-id="{{ q.id }}" aria-label="Keep the answer to {{ q.id }}">Keep</button>{% endif %}
+            <button type="button" class="link" data-ua-act="change" data-ua-id="{{ q.id }}" aria-label="Change {{ q.id }}">Change</button></p>
+          {% if let Some(earlier) = q.earlier %}{% if let Some(was) = earlier.was %}<p class="hint">It was: {{ was }}</p>{% endif %}{% endif %}
+          {% if !q.comment.trim().is_empty() %}<p class="hint">Comment: {{ q.comment }}</p>{% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endfor %}
+    </div>
+    {% if !view.form.gone.is_empty() %}<p class="hint">{{ view.no_longer_asked() }}</p>{% endif %}
+    {% if view.open.is_empty() %}<p>They are posted on {{ view.id }} as one comment, under your name.</p>
+    {% else %}<p>Still needed: {{ view.open.join(", ") }}. Answer them to submit, or send what you have as feedback: the agent then knows that your answers are not complete.</p>{% endif %}
+    <p class="notice error" role="alert" data-ua-alert hidden></p>
+    <div class="dialog-actions">
+      <button type="button" class="secondary" commandfor="ua-check" command="close">Cancel</button>
+      {% if let Some(first) = view.open.first() %}<button type="button" class="secondary" data-ua-act="feedback">Send as feedback</button>
+      <button type="button" data-ua-act="change" data-ua-id="{{ first }}" autofocus>Answer {{ first }}</button>
+      {% else %}<button type="submit" autofocus>Submit answers</button>{% endif %}
+    </div>
+  </form>
+</dialog>
+{% endif %}
+{% endif %}
+</div>
