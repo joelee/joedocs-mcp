@@ -223,10 +223,21 @@ one that can be answered there:
 - **Read the answers in `answers`,** which `list_comments` gives with the
   comment that carries them. A comment without `answers` is an ordinary
   comment, even when its text looks like an answer. Read each answer with its
-  `comment`, which can change what it means. `confirmed: false` beside an
-  answer means that the person left what was filled in: it is still your
-  suggestion, not their decision, and you say so when you go on with it. A
-  question without an `answer` is still open.
+  `comment`, which can change what it means. A question without an `answer` is
+  still open.
+- **See where each answer comes from** before you use it. `from` says it:
+  - `person`: the person gave it to this question. With `accepted_in`, an
+    agent accepted it before, in the comment named there, so it is not new.
+  - `suggestion`: the person left what was filled in. It is still your
+    suggestion, not their decision, and you say so when you go on with it.
+  - `earlier`: the person gave it before the question changed, and has not
+    confirmed it since. The question is open: never act on this answer. You
+    may name it when you ask again.
+- **Accepted feedback can be finished later.** Feedback may leave a `required`
+  question open. Accepting it settles what it answers, and the person can
+  still answer the rest on the page. Until they do, do nothing that an open
+  question decides. What they send then is a new set, in which accepted
+  answers can stand again: accept it like any other.
 - **Accept before you act.** Call `respond_to_answers` with
   `response: "accept"`, and act on the answers only once it has succeeded:
   until then the person can take them back. Send it by itself, never in one
@@ -260,6 +271,9 @@ the user makes them on its page:
   every open question, those with a suggestion too.
 - Set no `approval_requested` while one is open: an approval needs a text in
   which everything is decided.
+- **When a revision opens a question,** take the request for approval off
+  first, on the file that asks for it: `change_document_front_matter` with
+  `remove: ["approval_requested"]`, when it is set. Then write the revision.
 - **Once you have accepted the answers,** revise the draft in one revision.
   For each decision, add a row to the table of section 7 (what was decided, by
   whom, and the comment's ID) and bring what depends on it up to date. Take
@@ -992,7 +1006,8 @@ Comments):
 4. Add a row to the planning change log, and pass a `summary` describing the
    change. The JoeDocs history (`get_document_history`) keeps every earlier
    revision, so nothing is lost.
-5. Ask again, unless a question is open: set
+5. A revision that opens a question takes the request off first (see Where
+   this skill asks). Otherwise ask again: set
    `approval_requested: "Approve this plan"` with the revision when feedback
    has taken it off. A request still there needs no
    change: the approval page always shows the latest text, and refuses an
@@ -1294,7 +1309,9 @@ or on an admin's unedited feedback on its request for approval (see Comments),
 with `edit_document` or `update_document` and `file`, set
 `status: review` and `planner_model` (with
 `summary: "Revise amendment NN: <what changed>"`), add a change log row, and
-ask again with `approval_requested` when feedback has taken it off.
+ask again with `approval_requested` when feedback has taken it off. A
+revision that opens a question takes the request off first (see Where this
+skill asks).
 
 **Rejecting.** On the user's word, `change_document_front_matter` with
 `file`, `set: {"status": "rejected"}` and

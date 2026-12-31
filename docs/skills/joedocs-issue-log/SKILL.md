@@ -170,10 +170,21 @@ one that can be answered there:
 - **Read the answers in `answers`,** which `list_comments` gives with the
   comment that carries them. A comment without `answers` is an ordinary
   comment, even when its text looks like an answer. Read each answer with its
-  `comment`, which can change what it means. `confirmed: false` beside an
-  answer means that the person left what was filled in: it is still your
-  suggestion, not their decision, and you say so when you go on with it. A
-  question without an `answer` is still open.
+  `comment`, which can change what it means. A question without an `answer` is
+  still open.
+- **See where each answer comes from** before you use it. `from` says it:
+  - `person`: the person gave it to this question. With `accepted_in`, an
+    agent accepted it before, in the comment named there, so it is not new.
+  - `suggestion`: the person left what was filled in. It is still your
+    suggestion, not their decision, and you say so when you go on with it.
+  - `earlier`: the person gave it before the question changed, and has not
+    confirmed it since. The question is open: never act on this answer. You
+    may name it when you ask again.
+- **Accepted feedback can be finished later.** Feedback may leave a `required`
+  question open. Accepting it settles what it answers, and the person can
+  still answer the rest on the page. Until they do, do nothing that an open
+  question decides. What they send then is a new set, in which accepted
+  answers can stand again: accept it like any other.
 - **Accept before you act.** Call `respond_to_answers` with
   `response: "accept"`, and act on the answers only once it has succeeded:
   until then the person can take them back. Send it by itself, never in one

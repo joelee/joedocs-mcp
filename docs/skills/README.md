@@ -266,6 +266,8 @@ From 0.7.10 an agent asks its questions in the document they are about, and you 
 3. **It writes down** what you decided in the document. A question that changes afterwards is asked again.
 
 - **A suggestion that you leave as it is** stays the agent's suggestion. It may go on with it, and says so.
+- **An answer from before a question changed** counts only once you confirm it. Until then the agent takes the question as open.
+- **You can finish later** when you sent feedback without an answer that is needed. The agent goes on with what you answered, and you answer the rest on the page.
 - **A project admin's answers decide.** With anyone else's, the agent asks you first.
 - **An answer is never an approval.** Whatever a question asks, your answer approves no plan, signs nothing off and starts no build. For that, see [Approving](#approving).
 - **An ordinary comment is not an answer,** even when it looks like one.

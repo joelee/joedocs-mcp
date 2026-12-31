@@ -720,7 +720,21 @@ const QUESTION_RULES: &[(&str, &str)] = &[
     ("no flag", "set no `attention` for them"),
     ("where the answers are", "`list_comments`"),
     ("the key that holds them", "`answers`"),
-    ("an unconfirmed suggestion", "`confirmed: false`"),
+    // Where an answer comes from (AMD01-REQ-01).
+    ("the key for that", "`from`"),
+    ("an answer of the person's own", "- `person`: "),
+    ("one accepted before", "`accepted_in`"),
+    ("the agent's suggestion", "- `suggestion`: "),
+    ("one to the question as it was", "- `earlier`: "),
+    (
+        "what to do with that one",
+        "The question is open: never act on this answer",
+    ),
+    // A second set after accepted feedback (AMD01-REQ-02).
+    (
+        "that feedback can be finished",
+        "**Accepted feedback can be finished later.**",
+    ),
     ("the tool", "`respond_to_answers`"),
     ("to accept first", "**Accept before you act.**"),
     ("to send the accept alone", "Send it by itself"),
@@ -861,6 +875,68 @@ fn each_skill_says_where_it_asks_and_what_the_answers_change() -> TestResult<()>
         missing.push("README.md: ## Answering questions".to_owned());
     }
     assert!(missing.is_empty(), "{}", missing.join("\n"));
+    Ok(())
+}
+
+/// JD-179 AMD01-REQ-10: the review skill updates a review in the same round
+/// in one case, which it describes in one place, and forbids it nowhere.
+#[test]
+fn the_review_skill_names_one_update_in_the_same_round() -> TestResult<()> {
+    let text = skill("joedocs-code-review")?;
+    let part = |heading: &str| -> TestResult<String> {
+        let found = section(&text, heading).ok_or(format!("no section {heading}"))?;
+        Ok(collapse_whitespace(&found))
+    };
+    let whole = collapse_whitespace(&text);
+    assert_eq!(whole.matches("in the same round").count(), 1);
+    let where_it_asks = part(WHERE_IT_ASKS)?;
+    for phrase in [
+        "in the same round",
+        "`expected_revision`",
+        "counts",
+        "`verdict`",
+        "`status`",
+    ] {
+        assert!(where_it_asks.contains(phrase), "{phrase}");
+    }
+    for (heading, phrase) in [
+        (
+            "## Boundaries",
+            "update that same document for its re-reviews (see Re-reviews) and with the answers \
+             to its own questions (see Where this skill asks)",
+        ),
+        (
+            "## Following a document",
+            "update the review as Where this skill asks says, and no further",
+        ),
+        ("## Publishing", "or asks a question with a marker"),
+        ("### In place", "while any finding or question is open"),
+    ] {
+        assert!(part(heading)?.contains(phrase), "{heading}: {phrase}");
+    }
+    Ok(())
+}
+
+/// JD-179 AMD01-REQ-13: nobody is asked to approve a text that is not
+/// finished.
+#[test]
+fn the_planner_takes_its_request_off_when_a_question_opens() -> TestResult<()> {
+    let text = skill("joedocs-planner")?;
+    for (heading, phrase) in [
+        (
+            WHERE_IT_ASKS,
+            "**When a revision opens a question,** take the request for approval off first",
+        ),
+        (WHERE_IT_ASKS, "`remove: [\"approval_requested\"]`"),
+        ("## Revising a draft", "takes the request off first"),
+        ("## Amendments", "takes the request off first"),
+    ] {
+        let found = section(&text, heading).ok_or(format!("no section {heading}"))?;
+        assert!(
+            collapse_whitespace(&found).contains(phrase),
+            "{heading}: {phrase}"
+        );
+    }
     Ok(())
 }
 

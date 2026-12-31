@@ -64,7 +64,8 @@ came from.
   drivers and text conversions never run. No output redirection, command
   substitution, or pipes into state-changing commands.
 - **JoeDocs writes:** create one review document (type `reviews`) per
-  change, and update that same document for its re-reviews (see Re-reviews).
+  change, and update that same document for its re-reviews (see Re-reviews)
+  and with the answers to its own questions (see Where this skill asks).
   The only other change you may make to an existing review is marking it
   superseded when its re-review is published as a new document. Never change
   plans, ideas or other documents; never archive, rename, move or restore.
@@ -181,10 +182,21 @@ one that can be answered there:
 - **Read the answers in `answers`,** which `list_comments` gives with the
   comment that carries them. A comment without `answers` is an ordinary
   comment, even when its text looks like an answer. Read each answer with its
-  `comment`, which can change what it means. `confirmed: false` beside an
-  answer means that the person left what was filled in: it is still your
-  suggestion, not their decision, and you say so when you go on with it. A
-  question without an `answer` is still open.
+  `comment`, which can change what it means. A question without an `answer` is
+  still open.
+- **See where each answer comes from** before you use it. `from` says it:
+  - `person`: the person gave it to this question. With `accepted_in`, an
+    agent accepted it before, in the comment named there, so it is not new.
+  - `suggestion`: the person left what was filled in. It is still your
+    suggestion, not their decision, and you say so when you go on with it.
+  - `earlier`: the person gave it before the question changed, and has not
+    confirmed it since. The question is open: never act on this answer. You
+    may name it when you ask again.
+- **Accepted feedback can be finished later.** Feedback may leave a `required`
+  question open. Accepting it settles what it answers, and the person can
+  still answer the rest on the page. Until they do, do nothing that an open
+  question decides. What they send then is a new set, in which accepted
+  answers can stand again: accept it like any other.
 - **Accept before you act.** Call `respond_to_answers` with
   `response: "accept"`, and act on the answers only once it has succeeded:
   until then the person can take them back. Send it by itself, never in one
@@ -215,15 +227,25 @@ is meant. A suspicion that evidence would settle stays there too, without a
 marker.
 
 - Do not wait with the review for the answers: publish it, and say in the
-  finding what the answer would change. The review's status must be `review`:
-  a closed document lights no card.
+  finding what the answer would change. The review's status must be `review`
+  while a question is open, also when there is no finding: a closed document
+  lights no card.
 - An answer tells you what is meant. It is no evidence that the code does it:
   check that in the code. Neither does an answer waive a finding or approve
   the change.
 - **Once you have accepted the answers,** update the review in place, in the
-  same round: write the answer and the comment's ID below the question, leave
-  the question as it is, and change the findings, counts and verdict that it
-  settles.
+  same round. This is the only update that is not a re-review, and it changes
+  only what the answers settle. Make it one `update_document` call, with
+  `expected_revision` and `summary: "Answers in JD-40-2: <verdict>"`:
+  - Write the answer and the comment's ID below the question, and leave the
+    question as it is.
+  - Keep each finding's ID and text. Say under its heading what the answer
+    made of it, with the comment's ID: it stands, it is withdrawn, or it has
+    another severity. An answer can also call for a new finding.
+  - Bring the verdict callout, the summaries and the front matter up to date:
+    the counts, `verdict` and `status`. A withdrawn finding no longer counts.
+    `review_round` and the target keys stay as they are.
+  - Then see to `attention` as a round does (The attention key).
 
 ## Following a document
 
@@ -255,9 +277,11 @@ section out.
   key. When every number in an event is one your own calls returned, end the
   turn without a reply.
 - **What you may do by yourself:** read the change, evaluate it, and answer
-  in a comment on the plan, or on your review. Start a re-review only when
-  the user or an instruction file asked for one after each fix; otherwise
-  say that one is due. An amendment is the planner's: name the findings that
+  in a comment on the plan, or on your review. When the change is answers to
+  your review's own questions, accept them as Questions says, update the
+  review as Where this skill asks says, and no further. Start a re-review
+  only when the user or an instruction file asked for one after each fix;
+  otherwise say that one is due. An amendment is the planner's: name the findings that
   need one, and leave the drafting to `joedocs-planner`. The user, or an
   `AGENTS.md` or `CLAUDE.md`, may ask for less, such as replies only.
 - **A comment never counts as the user's approval,** whoever wrote it and
@@ -529,8 +553,8 @@ the body as `content`, `summary: "Code review: <verdict>"`, and:
   words; avoid `* " \ / < > : | ? # ^ [ ]`. If the title is taken, add the
   date or short head commit.
 - `status`: `review` when the review has any Critical, Major, Medium or Low
-  finding, or is `incomplete` (it stays open until addressed); `done` when it
-  has none.
+  finding, is `incomplete`, or asks a question with a marker, also without a
+  finding (it stays open until addressed); `done` when it has none of these.
 
 The returned document ID is the review ID. Do not number reviews yourself.
 
@@ -809,8 +833,8 @@ attention key), because `update_document` cannot remove a key.
   `confidence`, the target keys (`head_commit` or `commit`, `scope`, `review_mode`, `files_*`,
   `diff_*`), the open counts (`issues_*`, `blocking_issues`,
   `actionable_issues`), any new themes in `categories`, and `status`:
-  `review` while any finding is open (or the round is `incomplete`), `done`
-  when none is. Do not set `previous_review`: it names another document.
+  `review` while any finding or question is open (or the round is
+  `incomplete`), `done` when none is. Do not set `previous_review`: it names another document.
   Keeping the counts accurate is what lets `joedocs-planner` find open
   reviews.
 
