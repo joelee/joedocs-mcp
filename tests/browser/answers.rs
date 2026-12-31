@@ -6,6 +6,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
 
 use super::common::TestResult;
 use super::webdriver::{
@@ -1285,6 +1287,106 @@ async fn held_saves(page: &Page) -> TestResult<()> {
     Ok(())
 }
 
+/// How late the replies of [`late_replies`] arrive.
+const LATE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// An address that leads to the page's server. What the browser asks gets
+/// there at once, and everything it gets back, pages too, is [`LATE`].
+async fn late_replies(page: &Page) -> TestResult<String> {
+    let to = page.server.base.trim_start_matches("http://").to_owned();
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        while let Ok((browser, _)) = listener.accept().await {
+            let to = to.clone();
+            tokio::spawn(async move { relay_late(browser, &to).await });
+        }
+    });
+    Ok(base)
+}
+
+async fn relay_late(browser: TcpStream, to: &str) -> std::io::Result<()> {
+    let (mut asks, mut shows) = browser.into_split();
+    let (mut replies, mut server) = TcpStream::connect(to).await?.into_split();
+    tokio::spawn(async move {
+        let _ = tokio::io::copy(&mut asks, &mut server).await;
+        let _ = server.shutdown().await;
+    });
+    let (later, mut held) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut bytes = vec![0; 16 * 1024];
+        while let Ok(n @ 1..) = replies.read(&mut bytes).await {
+            let due = tokio::time::Instant::now() + LATE;
+            if later.send((due, bytes[..n].to_vec())).is_err() {
+                break;
+            }
+        }
+    });
+    while let Some((due, bytes)) = held.recv().await {
+        tokio::time::sleep_until(due).await;
+        shows.write_all(&bytes).await?;
+    }
+    shows.shutdown().await
+}
+
+/// JD-179 AMD02-AC-07: an answer replaces the one its page showed, although
+/// every reply arrives two seconds late and the page so takes the server's
+/// clock to be two seconds behind. Another window's answer is shown by the
+/// page as it loads, and by one that is open.
+async fn an_answer_replaces_the_one_shown(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    sign_in_as_a_user(page).await?;
+    let id = page.server.new_document("Asks", TWO).await?;
+    let slow = format!("{}/admin/documents/{id}", late_replies(page).await?);
+    let ready = "return document.readyState === 'complete' && document.documentElement.classList.contains('js');";
+    let d1 = ".markdown [data-ua=\"D-1\"]";
+    // Its scripts are in the browser's cache from here on.
+    s.goto(&slow).await?;
+    s.wait_for("the slow page", ready, WAIT).await?;
+    let late = "const [visit] = performance.getEntriesByType('navigation'); return visit.responseStart - visit.requestStart;";
+    let took = page.number(late).await?;
+    ensure(took >= 1900.0, || format!("a page took {took} ms"))?;
+    for loads in [true, false] {
+        // What another window's page sends, dated right.
+        s.run(
+            "const { csrf, document: id, base, revision } = document.querySelector('[data-ua-parts]').dataset;
+             const answers = JSON.stringify([{ question: 'D-1', answer: 'Red', comment: '', at: Date.now() }]);
+             fetch(`/admin/documents/${id}/answers`, { method: 'POST', body: new URLSearchParams({ csrf, file: '', revision, base, answers }) });",
+            &[],
+        )
+        .await?;
+        // It reaches the server long before its reply is back.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        if loads {
+            s.goto(&slow).await?;
+            s.wait_for("the slow page again", ready, WAIT).await?;
+        } else {
+            s.run("window.dispatchEvent(new Event('focus'));", &[])
+                .await?;
+        }
+        wait_words(s, d1, "✓ Red").await?;
+        s.run(
+            "document.querySelector('[data-ua-form=\"D-1\"] [value=Green]').click();",
+            &[],
+        )
+        .await?;
+        wait_saved(s).await?;
+        // What the server has, by the page's own address.
+        let has = s
+            .run(
+                "return fetch(`/admin/documents/${arguments[0]}/answers?file=`).then((reply) => reply.json()).then((form) => form.questions[0].answer);",
+                &[json!(id)],
+            )
+            .await?;
+        ensure(has == json!("Green"), || {
+            format!("page loaded: {loads}. The server has {has}, not Green")
+        })?;
+        wait_words(s, d1, "✓ Green").await?;
+    }
+    open_document(page, &id).await?;
+    wait_words(s, d1, "✓ Green").await
+}
+
 /// JD-179 AMD01-REQ-12: names that mean something else in a script's
 /// objects are IDs like any other: saved, kept without a connection, shown
 /// after a reload, and sent.
@@ -1743,6 +1845,12 @@ in_both!(
     firefox_a_held_save_undoes_nothing_newer,
     "answers-held",
     held_saves
+);
+in_both!(
+    chrome_an_answer_replaces_the_one_shown,
+    firefox_an_answer_replaces_the_one_shown,
+    "answers-late",
+    an_answer_replaces_the_one_shown
 );
 in_both!(
     chrome_a_changed_question_is_left_unanswered,

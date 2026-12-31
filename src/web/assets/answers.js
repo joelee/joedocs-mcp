@@ -258,6 +258,10 @@
   // How far it is ahead of this device's, in milliseconds. Each reply says
   // what it showed. The reply was on its way after that, so the largest
   // difference is the closest one; the first is that of the page itself.
+  // An answer is so dated too early by as long as that reply took, but not
+  // earlier than what the page showed, which it therefore replaces (unless
+  // the clock was set back in between). Only one given at almost the same
+  // moment in another window, and shown in neither, can win although older.
   const [visit] = performance.getEntriesByType("navigation");
   let ahead = Number(parts.dataset.now) - performance.timeOrigin - visit.responseStart;
   const learn = (shown, asked) => {
