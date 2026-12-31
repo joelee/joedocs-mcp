@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::common::TestResult;
 use super::webdriver::{
-    ARROW_DOWN, ARROW_LEFT, Browser, CONTROL, Driver, ENTER, ESCAPE, SPACE, Session,
+    ARROW_DOWN, ARROW_LEFT, Browser, CONTROL, Driver, ENTER, ESCAPE, SHIFT, SPACE, Session,
 };
 use super::{Page, TAB, WAIT, ensure, in_browser, sign_in_as_a_user, sign_in_with_secret};
 
@@ -652,6 +652,111 @@ async fn a_revision_arrives_while_answering(page: &Page) -> TestResult<()> {
     page.server.update_document(&id, 4, &gone).await?;
     wait_open(s, "").await?;
     wait_words(s, "#live-region", "D-2 is no longer asked").await
+}
+
+/// Four questions, answered before [`CHANGED`] takes their place.
+const NUMBERS: &str = "How many? <!-- ua:D-1 type:number -->\n\nWhat for? <!-- ua:D-2 -->\n\nWhat else? <!-- ua:D-3 -->\n\nHow often? <!-- ua:D-4 type:number -->\n";
+const CHANGED: &str = "Any at all? <!-- ua:D-1 yesno default:yes -->\n\nWhat for, this time? <!-- ua:D-2 -->\n\nWhat else? <!-- ua:D-3 -->\n\nEver? <!-- ua:D-4 yesno required -->\n";
+
+/// JD-179 AMD01-AC-07: a changed question that need not be answered can be
+/// left without an answer, by pointer and by keyboard; a needed one cannot.
+async fn a_changed_question_is_left_unanswered(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    let leave = in_form(".ua-stale [data-ua-act=leave]");
+    let check = async || {
+        s.wait_for(
+            "the check before sending",
+            "return document.querySelector('[data-ua-check]').open;",
+            WAIT,
+        )
+        .await?;
+        words(s, "[data-ua-check]").await
+    };
+    sign_in_as_a_user(page).await?;
+    let id = page.server.new_document("Changes", NUMBERS).await?;
+    open_document(page, &id).await?;
+    for (question, answer) in [("D-1", "3"), ("D-2", "Lunch"), ("D-3", "Tea"), ("D-4", "4")] {
+        open_by_pointer(s, question).await?;
+        point(s, &in_form("[name=text]")).await?;
+        write(s, answer).await?;
+        if question == "D-1" {
+            point(s, &in_form(".ua-note summary")).await?;
+            point(s, &in_form("[name=comment]")).await?;
+            write(s, "Or so").await?;
+        }
+    }
+    wait_saved(s).await?;
+    page.server.update_document(&id, 1, CHANGED).await?;
+    open_document(page, &id).await?;
+
+    // One that does not fit any more, and one that does.
+    open_by_pointer(s, "D-1").await?;
+    wait_words(s, &in_form(".ua-stale"), "You answered: 3").await?;
+    point(s, &leave).await?;
+    wait_open(s, "D-2").await?;
+    wait_words(s, ".markdown [data-ua=\"D-1\"]", "Answer").await?;
+    wait_words(s, &in_form(".ua-stale"), "Lunch, is filled in").await?;
+    s.press_with(SHIFT, TAB).await?;
+    let focus = text(s, "return document.activeElement.dataset.uaAct || '';").await?;
+    ensure(focus == "leave", || format!("the focus went to {focus:?}"))?;
+    s.press(ENTER).await?;
+    wait_open(s, "D-3").await?;
+    wait_words(s, ".markdown [data-ua=\"D-2\"]", "Answer").await?;
+    wait_saved(s).await?;
+
+    // The needed one must be answered.
+    open_by_pointer(s, "D-4").await?;
+    wait_words(s, &in_form(".ua-stale"), "You answered: 4").await?;
+    let buttons = s
+        .run(
+            "return document.querySelectorAll(arguments[0]).length;",
+            &[json!(leave)],
+        )
+        .await?;
+    ensure(buttons == json!(0), || format!("D-4 has {buttons} buttons"))?;
+    point(s, "[data-ua-bar] [data-ua-act=check]").await?;
+    let shown = check().await?;
+    for said in [
+        "Your answers (1)",
+        "Left without an answer (3)",
+        "Still needed: D-4.",
+    ] {
+        ensure(shown.contains(said), || format!("no {said:?} in {shown}"))?;
+    }
+    let submit = text(
+        s,
+        "return document.querySelector('[data-ua-check] [type=submit]') ? 'there' : '';",
+    )
+    .await?;
+    ensure(submit.is_empty(), || "Submit is there".to_owned())?;
+    s.press(ESCAPE).await?;
+
+    // They are still left when the page is opened again, and are sent so.
+    open_document(page, &id).await?;
+    open_by_pointer(s, "D-1").await?;
+    let left = text(
+        s,
+        "const form = document.querySelector('[data-ua-form]:not([hidden])');
+         return form.querySelector('.ua-stale, input:checked') ? 'asks again' : form.querySelector('[name=comment]').value;",
+    )
+    .await?;
+    ensure(left == "Or so", || format!("D-1 opens with {left:?}"))?;
+    open_by_pointer(s, "D-4").await?;
+    choose(s, "no").await?;
+    next(s).await?;
+    check().await?;
+    point(s, "[data-ua-check] [type=submit]").await?;
+    wait_words(s, "[data-ua-top]", "You submitted your answers as").await?;
+    let sent = last_sent(page, &id).await?;
+    let said = &sent["answers"]["questions"];
+    ensure(
+        said[0].get("answer").is_none_or(Value::is_null)
+            && said[0]["comment"] == "Or so"
+            && said[1].get("answer").is_none_or(Value::is_null)
+            && said[2]["answer"] == "Tea"
+            && said[3]["answer"] == "no",
+        || format!("sent {sent}"),
+    )
 }
 
 /// Another tab of the same person: its answers show here, and what it sent
@@ -1343,6 +1448,12 @@ in_both!(
     firefox_a_held_save_undoes_nothing_newer,
     "answers-held",
     held_saves
+);
+in_both!(
+    chrome_a_changed_question_is_left_unanswered,
+    firefox_a_changed_question_is_left_unanswered,
+    "answers-left",
+    a_changed_question_is_left_unanswered
 );
 in_both!(
     chrome_every_allowed_id_is_answered,

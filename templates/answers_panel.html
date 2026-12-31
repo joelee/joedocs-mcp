@@ -30,9 +30,10 @@
     <p><strong>{% if earlier.was.is_some() || earlier.fits %}This question changed after you answered it{% else %}Your answer does not fit this question{% endif %}</strong> (at revision {{ earlier.revision }}).</p>
     {% if let Some(was) = earlier.was %}<p>It was: {{ was }}</p>{% endif %}
     {% if earlier.fits %}<p>Your answer then, <strong>{{ earlier.said }}</strong>, is filled in{% if earlier.gone %} as your own, as it is no longer one of the choices{% endif %}. {% if q.place.on %}Next{% else %}Finish{% endif %} keeps it.</p>
+    {% if !q.required %}<p><button type="button" class="secondary" data-ua-act="leave">Leave unanswered</button></p>{% endif %}
     {% else %}<p>You answered: <strong>{{ earlier.said }}</strong></p>
     <p>It cannot be kept: this question takes {{ earlier.takes }}. Please answer it again.</p>
-    <p><button type="button" class="secondary" data-ua-act="move" data-ua-text="{{ earlier.said }}">Move it to my comment</button></p>{% endif %}
+    <p><button type="button" class="secondary" data-ua-act="move" data-ua-text="{{ earlier.said }}">Move it to my comment</button>{% if !q.required %} <button type="button" class="secondary" data-ua-act="leave">Leave unanswered</button>{% endif %}</p>{% endif %}
   </div>
   {% endif %}
   <fieldset class="ua-answer"><legend class="visually-hidden">{{ q.words }}</legend>

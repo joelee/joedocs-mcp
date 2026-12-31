@@ -1028,6 +1028,7 @@ td > :is(button.ua, .ua-said):only-child { margin-left: 0; }
 .ua-stale { margin: 0; overflow-wrap: anywhere; }
 .ua-stale p { margin: 0 0 var(--space-2); }
 .ua-stale p:last-child { margin: 0; }
+.ua-stale p:has(button) { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .ua-sealed { display: grid; gap: var(--space-2); }
 .ua-sealed p { margin: 0; overflow-wrap: anywhere; }
 .ua-given, .ua-row-a > :is(strong, span) { white-space: pre-line; }

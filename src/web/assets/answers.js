@@ -211,9 +211,7 @@
   const paint = (form) => {
     const given = Boolean(valueOf(form).trim());
     form.toggleAttribute("data-given", given);
-    if (given) {
-      form.removeAttribute("data-changed");
-    }
+    form.removeAttribute("data-changed");
     form.toggleAttribute("data-needed", !given && "required" in form.dataset);
     paintButton(form);
   };
@@ -888,6 +886,12 @@
       note.closest("details").open = true;
       note.focus();
       gave(form, false);
+    },
+    leave: (el) => {
+      const form = el.closest("form");
+      fill(form, { answer: "", comment: commentOf(form) });
+      gave(form, true);
+      goOn(form);
     },
   };
   document.addEventListener("click", (event) => {
