@@ -1541,6 +1541,7 @@ fn feedback_says_something_and_answers_leave_nothing_open() {
 #[test]
 fn a_blank_is_feedback_only_when_it_takes_something_away() {
     let says_nothing = |fx: &mut Fixture| {
+        assert!(!form(fx, "wendy").says_something);
         let error = refused(fx, |fx| try_send(fx, "wendy", true));
         assert!(invalid(&error, "answers"), "{error:?}");
     };
@@ -1561,6 +1562,7 @@ fn a_blank_is_feedback_only_when_it_takes_something_away() {
     let mut fx = asking();
     let emptied = answer(&mut fx, "wendy", &[("D-01", "")]);
     assert_eq!(shown(&emptied, "D-01").from, AnswerFrom::Own);
+    assert!(emptied.says_something);
     try_send(&mut fx, "wendy", true).unwrap();
     let said = |fx: &Fixture, set: usize, id: &str| {
         let sets = fx.store.answer_sets("JD-1").unwrap();

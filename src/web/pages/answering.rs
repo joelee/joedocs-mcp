@@ -207,7 +207,8 @@ impl<'a> Standing<'a> {
         let started = questions
             .iter()
             .filter(|q| q.accepted.is_none())
-            .any(|q| q.given || q.changed || !q.comment.trim().is_empty());
+            .any(|q| q.given || q.changed || !q.comment.trim().is_empty())
+            || form.says_something;
         let view = View {
             id: &self.document.id,
             file: self.file.unwrap_or_default(),

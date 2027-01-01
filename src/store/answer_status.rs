@@ -675,12 +675,6 @@ impl<'a> DocumentAnswers<'a> {
             .collect()
     }
 
-    /// The set of comment `number`.
-    pub(super) fn set(&self, number: u64) -> Option<&AnswerSet> {
-        let mut sets = self.sets.iter().map(|(set, _)| set);
-        sets.find(|set| set.number == number)
-    }
-
     /// Where the set of comment `number` stands; `None` for no such set, or
     /// a removed one.
     pub(super) fn standing_of(&self, number: u64) -> Result<Option<StandingSet>, Error> {

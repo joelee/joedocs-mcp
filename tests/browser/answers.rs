@@ -919,6 +919,80 @@ async fn an_emptied_suggestion_stays_away(page: &Page) -> TestResult<()> {
     Ok(())
 }
 
+/// JD-179 AMD03-AC-04: whoever only takes a suggestion away can send that:
+/// the bar stays after the save and a reload, and Finish leads on. Where a
+/// blank takes nothing away there is nothing to send.
+async fn an_emptied_suggestion_is_sent(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    let bar = async |shown: bool, when: &str| {
+        let is = "return String(!document.querySelector('[data-ua-bar]').hidden);";
+        let is = text(s, is).await?;
+        ensure(is == shown.to_string(), || {
+            format!("{when}, the bar shows: {is}")
+        })
+    };
+    sign_in_as_a_user(page).await?;
+    let asks = "Which one? <!-- ua:D-1 required -->\n\nHow long? <!-- ua:D-2 default:Long -->\n";
+    let id = page.server.new_document("Asks", asks).await?;
+    open_document(page, &id).await?;
+    bar(false, "before anything").await?;
+    open_by_pointer(s, "D-2").await?;
+    empty(s, "D-2").await?;
+    wait_saved(s).await?;
+    bar(true, "after the save").await?;
+    next(s).await?;
+    wait_open(s, "D-1").await?;
+    open_document(page, &id).await?;
+    bar(true, "after a reload").await?;
+    wait_words(s, "[data-ua-top]", "Continue").await?;
+    point(s, "[data-ua-bar] [data-ua-act=check]").await?;
+    wait_words(s, "[data-ua-check][open]", "Left without an answer (2)").await?;
+    point(s, "[data-ua-check] [data-ua-act=feedback]").await?;
+    wait_words(s, "[data-ua-top]", "You sent feedback as").await?;
+    let sent = last_sent(page, &id).await?;
+    let said = &sent["answers"]["questions"][1];
+    ensure(
+        said["id"] == "D-2" && said["confirmed"] == json!(true) && said.get("answer").is_none(),
+        || format!("sent {sent}"),
+    )?;
+
+    // With nothing needed, Finish leads to the check, and it is submitted.
+    let asks = "How long? <!-- ua:D-1 default:Long -->\n";
+    let id = page.server.new_document("Asks", asks).await?;
+    open_document(page, &id).await?;
+    open_by_pointer(s, "D-1").await?;
+    empty(s, "D-1").await?;
+    next(s).await?;
+    wait_words(s, "[data-ua-check][open]", "Left without an answer (1)").await?;
+    point(s, "[data-ua-check] [type=submit]").await?;
+    wait_words(s, "[data-ua-top]", "You submitted your answers as").await?;
+
+    // Typed and taken out again, where nothing is suggested.
+    let asks = "Which one? <!-- ua:D-1 required -->\n\nHow long? <!-- ua:D-2 -->\n";
+    let id = page.server.new_document("Asks", asks).await?;
+    open_document(page, &id).await?;
+    open_by_pointer(s, "D-2").await?;
+    write(s, "L").await?;
+    wait_saved(s).await?;
+    bar(true, "with an answer").await?;
+    empty(s, "D-2").await?;
+    wait_saved(s).await?;
+    bar(false, "with a blank that takes nothing away").await?;
+    next(s).await?;
+    ensure(text(s, OPEN).await?.is_empty(), || {
+        "Finish leads on with nothing to send".to_owned()
+    })?;
+    // A comment can be sent.
+    open_by_pointer(s, "D-2").await?;
+    point(s, &in_form(".ua-note summary")).await?;
+    point(s, &in_form("[name=comment]")).await?;
+    write(s, "Later").await?;
+    wait_saved(s).await?;
+    bar(true, "with a comment").await?;
+    next(s).await?;
+    wait_open(s, "D-1").await
+}
+
 const COUNT_SWAPS: &str = "window.joedocsSwaps = 0; document.addEventListener('joedocs:swapped', () => { window.joedocsSwaps += 1; });";
 
 async fn wait_swaps(s: &Session, count: u64) -> TestResult<()> {
@@ -1983,6 +2057,12 @@ in_both!(
     firefox_an_emptied_suggestion_stays_away,
     "answers-emptied",
     an_emptied_suggestion_stays_away
+);
+in_both!(
+    chrome_an_emptied_suggestion_is_sent,
+    firefox_an_emptied_suggestion_is_sent,
+    "answers-emptied-sent",
+    an_emptied_suggestion_is_sent
 );
 in_both!(
     chrome_a_draft_waits_for_its_file,

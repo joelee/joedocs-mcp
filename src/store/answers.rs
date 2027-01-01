@@ -120,6 +120,9 @@ pub struct AnswerForm {
     /// The IDs of questions the person answered that the file no longer
     /// asks.
     pub gone: Vec<String>,
+    /// Whether the person can send it as feedback: it tells the agent
+    /// something that it has not accepted yet (JD-179 AMD03-D-03).
+    pub says_something: bool,
     /// Changes with anything the person sees in the form.
     pub state: String,
     /// The server's time, in milliseconds.
@@ -666,6 +669,15 @@ impl Store {
             .filter(|row| row.base == base && !locked)
             .cloned()
             .collect();
+        let questions = if locked {
+            sent_as_is(all, file, last)
+        } else {
+            all.shown(file, (last, accepted), &count, &self.roles_of(user)?)?
+        };
+        let to_send = questions
+            .iter()
+            .map(|question| question.to_send(Vec::new()))
+            .collect::<Vec<_>>();
         let form = AnswerForm {
             document_id: all.row.id.clone(),
             file: file.map(str::to_owned),
@@ -675,11 +687,8 @@ impl Store {
             status,
             accepted: accepted.map(|set| set.number),
             locked,
-            questions: if locked {
-                sent_as_is(all, file, last)
-            } else {
-                all.shown(file, (last, accepted), &count, &self.roles_of(user)?)?
-            },
+            says_something: !locked && !says_nothing(&to_send, accepted),
+            questions,
             gone: if locked {
                 Vec::new()
             } else {
@@ -887,8 +896,7 @@ impl Store {
             }
         }
         let row = self.set_to_send(&at, &form, role, request.feedback)?;
-        let accepted = form.accepted.and_then(|number| at.all.set(number));
-        if row.feedback && says_nothing(&row, accepted) {
+        if row.feedback && !form.says_something {
             let since = form.accepted.map_or_else(String::new, |number| {
                 format!(" since {}-{number} was accepted", form.document_id)
             });
@@ -1241,13 +1249,12 @@ fn refuse_accepted(form: &AnswerForm, changes: &[AnswerChange]) -> Result<(), Er
     Ok(())
 }
 
-/// Whether feedback with the answers `row` tells the agent nothing: nothing
-/// at all, or nothing that is not in `accepted`, which it has accepted. A
-/// blank says something when it takes away what the agent would read there
-/// without it: its suggestion, or an answer in `accepted` (JD-179
-/// AMD02-D-06).
-fn says_nothing(row: &AnswerSetRow, accepted: Option<&AnswerSet>) -> bool {
-    row.answers.iter().all(|said| {
+/// Whether feedback with `answers` tells the agent nothing: nothing at all,
+/// or nothing that is not in `accepted`, which it has accepted. A blank says
+/// something when it takes away what the agent would read there without it:
+/// its suggestion, or an answer in `accepted` (JD-179 AMD02-D-06).
+fn says_nothing(answers: &[SentAnswer], accepted: Option<&AnswerSet>) -> bool {
+    answers.iter().all(|said| {
         let before = accepted.and_then(|set| set.row.answers.iter().find(|a| a.id == said.id));
         let the_same = before.is_some_and(|before| {
             (&before.answer, before.is_theirs(), &before.comment)

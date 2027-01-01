@@ -817,9 +817,11 @@
       }
     }
     const left = forms().filter(isOpenQuestion);
+    // The bar shows while there is something to send.
+    const started = !bar().hidden || forms().some((one) => "given" in one.dataset);
     if (!last) {
       step(1);
-    } else if (locked() || isAccepted(form) || !forms().some((one) => "given" in one.dataset)) {
+    } else if (locked() || isAccepted(form) || !started) {
       close();
     } else if (left.length) {
       show(left[0].dataset.uaForm);
