@@ -162,7 +162,8 @@ impl AnswerFrom {
 /// An answer to a question as it was before it changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EarlierAnswer {
-    /// The answer and the question.
+    /// The answer, empty when they had taken a suggestion away, and the
+    /// question.
     pub given: Given,
     /// Whether the question still takes it.
     pub fits: bool,
@@ -964,10 +965,13 @@ impl<'a> DocumentAnswers<'a> {
         if self.asks_the_same(&given.asked, question)? {
             return Ok(show(&given.answer, AnswerFrom::Own));
         }
-        if given.answer.trim().is_empty() {
+        let emptied = given.answer.trim().is_empty();
+        if emptied && question.suggestion.is_none() {
             return Ok(suggested());
         }
-        let fits = question.kind.takes(&given.answer);
+        // A suggestion they took away does not come back unseen (JD-179
+        // AMD03-D-01).
+        let fits = !emptied && question.kind.takes(&given.answer);
         let shown = if fits {
             show(&given.answer, AnswerFrom::Previous)
         } else {

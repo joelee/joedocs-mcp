@@ -1099,6 +1099,101 @@ fn an_answer_is_to_the_links_that_its_page_showed() {
     }
 }
 
+/// JD-179 AMD03-AC-02: a suggestion that the person took away does not come
+/// back when the question's link leads elsewhere. They look at it again.
+#[test]
+fn an_emptied_suggestion_stays_away_when_a_link_changes() {
+    use AnswerFrom::{Nothing, Own};
+    let empty = String::new;
+    for (all, wanted) in [
+        (&ELSEWHERE[..], (empty(), Nothing, false, Some(empty()))),
+        (&THE_SAME[..], (empty(), Own, false, None)),
+    ] {
+        for (why, meanwhile) in all {
+            let mut fx = linking();
+            let (before, at) = (form(&fx, "wendy"), page(&fx, None));
+            meanwhile(&mut fx);
+            let given = [given_on(&before, "D-05", "")];
+            let kept = save_on(&mut fx, "wendy", at, &given).unwrap();
+            assert_eq!(seen(&kept, "D-05"), wanted, "{why}");
+            // Left without an answer again, it is theirs.
+            let (now, at) = (form(&fx, "wendy"), page(&fx, None));
+            let given = [given_on(&now, "D-05", "")];
+            let kept = save_on(&mut fx, "wendy", at, &given).unwrap();
+            let own = (empty(), Own, false, None);
+            assert_eq!(seen(&kept, "D-05"), own, "{why}, looked at");
+        }
+    }
+}
+
+/// The same when its words, its choices or its kind change (AMD03-D-01), and
+/// when they send it as feedback before they looked.
+#[test]
+fn an_emptied_suggestion_stays_away_when_the_question_changes() {
+    use AnswerFrom::{Nothing, Own, Suggested};
+    let asks_again = (String::new(), Nothing, false, Some(String::new()));
+    let says_nothing = |fx: &mut Fixture, why: &str| {
+        let error = refused(fx, |fx| try_send(fx, "wendy", true));
+        assert!(invalid(&error, "answers"), "{why}: {error:?}");
+    };
+    for (old, new) in [
+        ("Which colour?", "Which colour, then?"),
+        ("select:Red,Green,Blue", "select:Black,Green,Blue"),
+        ("select:Red,Green,Blue default:Blue", "yesno default:yes"),
+    ] {
+        let mut fx = asking();
+        answer(&mut fx, "wendy", &[("D-01", "")]);
+        edit(&mut fx, old, new);
+        let now = form(&fx, "wendy");
+        assert_eq!(seen(&now, "D-01"), asks_again, "{new}");
+        let open: Vec<&str> = now.open().map(|q| q.question.id.as_str()).collect();
+        assert_eq!(open, ["D-01", "D-02"], "{new}");
+
+        try_send(&mut fx, "wendy", true).unwrap();
+        let sets = fx.store.answer_sets("JD-1").unwrap();
+        let said = &sets[0].set.row.answers[0];
+        assert!(said.is_theirs() && !said.confirmed, "{new}: {said:?}");
+        let lines = said_lines(said);
+        let lines: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(lines, ["Not answered."], "{new}");
+        assert!(!sets[0].set.row.answers[1].is_theirs(), "not touched");
+
+        // They are still asked to look, and the agent is told no more by it.
+        accept(&mut fx, "JD-1-1").unwrap();
+        assert_eq!(seen(&form(&fx, "wendy"), "D-01"), asks_again, "{new}");
+        read_back(&mut fx);
+        says_nothing(&mut fx, new);
+        let left = answer(&mut fx, "wendy", &[("D-01", "")]);
+        let own = (String::new(), Own, false, None);
+        assert_eq!(seen(&left, "D-01"), own, "{new}, looked at");
+        says_nothing(&mut fx, new);
+        answer(&mut fx, "wendy", &[("D-02", "On the icon")]);
+        try_send(&mut fx, "wendy", false).unwrap();
+    }
+
+    // Where nothing is suggested, nothing can come back; and where only the
+    // suggestion is another one, the question is the same.
+    for (old, new, wanted) in [
+        (
+            "Which colour? <!-- ua:D-01 select:Red,Green,Blue default:Blue",
+            "Which colour, then? <!-- ua:D-01 select:Red,Green,Blue",
+            Nothing,
+        ),
+        ("default:Blue", "default:Green", Own),
+    ] {
+        let mut fx = asking();
+        answer(&mut fx, "wendy", &[("D-01", "")]);
+        edit(&mut fx, old, new);
+        let now = seen(&form(&fx, "wendy"), "D-01");
+        assert_eq!(now, (String::new(), wanted, false, None), "{new}");
+    }
+    // Nobody emptied this one.
+    let mut fx = asking();
+    edit(&mut fx, "Which colour?", "Which colour, then?");
+    let now = seen(&form(&fx, "wendy"), "D-01");
+    assert_eq!(now, ("Blue".into(), Suggested, false, None));
+}
+
 /// JD-179 AMD02-D-04: an answer that does not say what its page showed, or
 /// says what cannot be, is one to a question that changed; and saying it
 /// tells nobody what they may not see.

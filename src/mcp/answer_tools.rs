@@ -172,9 +172,9 @@ pub struct AnsweredQuestionOut {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
     /// Whether the person gave this answer to this question. True without an
-    /// `answer`: they emptied it on purpose, so do not go on with your
-    /// suggestion. False: `from` says what the answer is, or, without one,
-    /// they did not touch the question.
+    /// `answer`: they emptied it on purpose, now or before the question
+    /// changed, so do not go on with your suggestion. False: `from` says
+    /// what the answer is, or, without one, they did not touch the question.
     pub confirmed: bool,
     /// The comment of the person's earlier answers, such as `JD-42-3`, in
     /// which you or another agent accepted this one already: it is not new.
@@ -218,12 +218,12 @@ impl AnswersOut {
                 .map(|said| AnsweredQuestionOut {
                     changed: changed.contains(&said.id),
                     from: FromOut::of(&said),
+                    confirmed: said.is_theirs(),
                     accepted_in: said.accepted_in,
                     id: said.id,
                     question: said.asked.text,
                     answer: said.answer,
                     comment: said.comment,
-                    confirmed: said.confirmed,
                 })
                 .collect(),
         }

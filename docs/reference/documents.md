@@ -191,6 +191,7 @@ The server sends what the person checked. If a question or an answer changed sin
 | Changed, and still takes their answer | Their answer, to look at again, with the question as it was |
 | Changed, and their choice is gone | Their answer under Other, to look at again |
 | Changed, and takes another kind of answer | Nothing filled in, with their old answer beside it |
+| Changed, and they had emptied its suggestion | Nothing filled in, to look at again. When no suggestion is left, just nothing |
 | Is new | The suggestion, or nothing |
 
 **What waits.** A question waits for an answer until a set that counts answers it: one that is not revoked, not removed and not replaced by the same person's newer one, and in which the question is unchanged. Feedback answers what it left out only when the question was not needed, and so do accepted answers. A second set, sent after an accepted one, counts as soon as it is sent.
@@ -203,7 +204,7 @@ The server sends what the person checked. If a question or an answer changed sin
 | `answered_revision` | The document's revision then |
 | `answered_as` | `answers` or `feedback` |
 | `answered_role` | The person's role on the project then |
-| `answers` | A list with an entry for each question: `id`, `question` (its text), `kind`, `choices`, `links` (what its links led to), `required`, `suggestion`, `answer`, `confirmed` (false for a suggestion or an old answer that the person left as it was), `comment`, `previous` (their answer from before the question changed, not looked at yet), and `accepted_in` (the comment of the earlier set in which an agent accepted this answer) |
+| `answers` | A list with an entry for each question: `id`, `question` (its text), `kind`, `choices`, `links` (what its links led to), `required`, `suggestion`, `answer`, `confirmed` (false for a suggestion or an old answer that the person left as it was), `comment`, `previous` (their answer from before the question changed, not looked at yet; empty when they had emptied the suggestion), and `accepted_in` (the comment of the earlier set in which an agent accepted this answer) |
 | `accepted_at`, `accepted_by`, `accepted_by_key` | When it was accepted, by the key with which name and ID. The time has milliseconds, and is always later than that of the set accepted before it in the document |
 | `returned_at`, `returned_by`, `returned_by_key`, `returned_question` | The same for the last return, and what the agent asked |
 | `revoked_at`, `revoked_by` | When it was revoked, and by whom |

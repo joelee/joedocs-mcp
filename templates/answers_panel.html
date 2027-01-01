@@ -27,9 +27,9 @@
   {% else %}
   {% if let Some(earlier) = q.earlier %}
   <div class="notice warn ua-stale">
-    <p><strong>{% if earlier.was.is_some() || earlier.fits %}This question changed after you answered it{% else %}Your answer does not fit this question{% endif %}</strong> (at revision {{ earlier.revision }}).</p>
+    <p><strong>{% if earlier.emptied %}This question changed after you left it without an answer{% else if earlier.was.is_some() || earlier.fits %}This question changed after you answered it{% else %}Your answer does not fit this question{% endif %}</strong> (at revision {{ earlier.revision }}).</p>
     {% if let Some(was) = earlier.was %}<p>It was: {{ was }}</p>{% endif %}
-    {% if earlier.fits %}<p>Your answer then, <strong>{{ earlier.said }}</strong>, is filled in{% if earlier.gone %} as your own, as it is no longer one of the choices{% endif %}. {% if q.place.on %}Next{% else %}Finish{% endif %} keeps it.</p>
+    {% if earlier.emptied || earlier.fits %}<p>{% if earlier.emptied %}It stays empty: the suggestion is not filled in.{% else %}Your answer then, <strong>{{ earlier.said }}</strong>, is filled in{% if earlier.gone %} as your own, as it is no longer one of the choices{% endif %}. {% if q.place.on %}Next{% else %}Finish{% endif %} keeps it.{% endif %}</p>
     {% if !q.required %}<p><button type="button" class="secondary" data-ua-act="leave">Leave unanswered</button></p>{% endif %}
     {% else %}<p>You answered: <strong>{{ earlier.said }}</strong></p>
     <p>It cannot be kept: this question takes {{ earlier.takes }}. Please answer it again.</p>
@@ -85,7 +85,7 @@
         {% for q in group.questions %}
         <li data-ua-row="{{ q.id }}">
           <p class="ua-row-q"><code>{{ q.id }}</code> {{ q.words }}</p>
-          <p class="ua-row-a">{% if q.is_own() %}<strong>{{ q.said }}</strong>{% else if q.is_suggested() || q.is_previous() %}<span>{{ q.said }}</span>{% else if q.changed %}<span>Changed since you answered it</span>{% else %}<span>No answer{% if q.required %} (needed){% endif %}</span>{% endif %}
+          <p class="ua-row-a">{% if q.is_own() %}<strong>{{ q.said }}</strong>{% else if q.is_suggested() || q.is_previous() %}<span>{{ q.said }}</span>{% else if let Some(earlier) = q.earlier %}<span>Changed since you {% if earlier.emptied %}left it without an answer{% else %}answered it{% endif %}</span>{% else %}<span>No answer{% if q.required %} (needed){% endif %}</span>{% endif %}
             {% if q.is_previous() %}<button type="button" class="link" data-ua-act="keep" data-ua-id="{{ q.id }}" aria-label="Keep the answer to {{ q.id }}">Keep</button>{% endif %}
             {% if q.accepted.is_none() %}<button type="button" class="link" data-ua-act="change" data-ua-id="{{ q.id }}" aria-label="Change {{ q.id }}">Change</button>{% endif %}</p>
           {% if let Some(earlier) = q.earlier %}{% if let Some(was) = earlier.was %}<p class="hint">It was: {{ was }}</p>{% endif %}{% endif %}

@@ -840,6 +840,85 @@ async fn a_link_leads_elsewhere_before_the_first_save(page: &Page) -> TestResult
     Ok(())
 }
 
+/// Empties the field of question `id` as a person does.
+async fn empty(s: &Session, id: &str) -> TestResult<()> {
+    s.run(
+        "const field = document.querySelector(`[data-ua-form=\"${arguments[0]}\"] [name=text]`);
+         field.value = '';
+         field.dispatchEvent(new Event('input', { bubbles: true }));",
+        &[json!(id)],
+    )
+    .await?;
+    Ok(())
+}
+
+/// JD-179 AMD03-AC-02: a suggestion emptied in the browser before its
+/// question's link led elsewhere stays away, in a page that stayed open and
+/// after a reload: the question asks for another look, and can be left
+/// without an answer.
+async fn an_emptied_suggestion_stays_away(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    sign_in_as_a_user(page).await?;
+    let button = ".markdown [data-ua=\"D-1\"]";
+    for (guide, reload) in [("First guide", false), ("Second guide", true)] {
+        let asks = format!(
+            "How long, by [[{guide}]]? <!-- ua:D-1 default:Long -->\n\nWhat else? <!-- ua:D-2 -->\n"
+        );
+        let id = page.server.new_document("Asks", &asks).await?;
+        open_document(page, &id).await?;
+        s.run(OFFLINE, &[]).await?;
+        open_by_pointer(s, "D-1").await?;
+        empty(s, "D-1").await?;
+        wait_words(s, &in_form("[data-ua-saved]"), "Not saved yet").await?;
+        page.server.new_document(guide, "Text.\n").await?;
+        if reload {
+            open_document(page, &id).await?;
+        } else {
+            s.run("window.joedocsOnline();", &[]).await?;
+        }
+        wait_words(s, button, "Look again").await?;
+        wait_saved(s).await?;
+        if reload {
+            open_by_pointer(s, "D-1").await?;
+        }
+        let stale = "This question changed after you left it without an answer";
+        wait_words(s, &in_form(".ua-stale"), stale).await?;
+        let holds = format!(
+            "return document.querySelector({}).value;",
+            json!(in_form("[name=text]"))
+        );
+        let value = text(s, &holds).await?;
+        ensure(value.is_empty(), || {
+            format!("reload {reload}: the field holds {value:?}")
+        })?;
+        let beside = words(s, &in_form(".ua-suggest")).await?;
+        ensure(beside == "Suggested: Long", || {
+            format!("beside it: {beside:?}")
+        })?;
+        point(s, "[data-ua-bar] [data-ua-act=check]").await?;
+        wait_words(
+            s,
+            "[data-ua-check][open]",
+            "Changed since you left it without an answer",
+        )
+        .await?;
+        s.press(ESCAPE).await?;
+        open_by_pointer(s, "D-1").await?;
+        point(s, &in_form(".ua-stale [data-ua-act=leave]")).await?;
+        wait_open(s, "D-2").await?;
+        wait_saved(s).await?;
+        open_document(page, &id).await?;
+        let says = words(s, button).await?;
+        ensure(says == "Answer", || format!("D-1 says {says:?}"))?;
+        open_by_pointer(s, "D-1").await?;
+        let value = text(s, &holds).await?;
+        ensure(value.is_empty(), || format!("then it holds {value:?}"))?;
+        let asks = words(s, &in_form(".ua-stale")).await?;
+        ensure(asks.is_empty(), || format!("it asks again: {asks}"))?;
+    }
+    Ok(())
+}
+
 const COUNT_SWAPS: &str = "window.joedocsSwaps = 0; document.addEventListener('joedocs:swapped', () => { window.joedocsSwaps += 1; });";
 
 async fn wait_swaps(s: &Session, count: u64) -> TestResult<()> {
@@ -1898,6 +1977,12 @@ in_both!(
     firefox_a_link_leads_elsewhere_before_the_first_save,
     "answers-link",
     a_link_leads_elsewhere_before_the_first_save
+);
+in_both!(
+    chrome_an_emptied_suggestion_stays_away,
+    firefox_an_emptied_suggestion_stays_away,
+    "answers-emptied",
+    an_emptied_suggestion_stays_away
 );
 in_both!(
     chrome_a_draft_waits_for_its_file,

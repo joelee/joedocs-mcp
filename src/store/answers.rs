@@ -482,7 +482,8 @@ pub fn said_lines(answer: &SentAnswer) -> Vec<SaidLine> {
                 label: None,
                 text: format!("Not answered{needed}."),
             });
-            if let Some(previous) = &answer.previous {
+            let previous = answer.previous.as_ref();
+            if let Some(previous) = previous.filter(|given| !given.answer.trim().is_empty()) {
                 let before = said(&previous.asked.kind, &previous.answer);
                 lines.push(SaidLine::of("Answer before the question changed", before));
             }
@@ -1249,11 +1250,11 @@ fn says_nothing(row: &AnswerSetRow, accepted: Option<&AnswerSet>) -> bool {
     row.answers.iter().all(|said| {
         let before = accepted.and_then(|set| set.row.answers.iter().find(|a| a.id == said.id));
         let the_same = before.is_some_and(|before| {
-            (&before.answer, before.confirmed, &before.comment)
-                == (&said.answer, said.confirmed, &said.comment)
+            (&before.answer, before.is_theirs(), &before.comment)
+                == (&said.answer, said.is_theirs(), &said.comment)
         });
         let takes_away = said.suggestion.is_some() || before.is_some_and(|a| a.answer.is_some());
-        let answers = said.confirmed && (said.answer.is_some() || takes_away);
+        let answers = said.is_theirs() && (said.answer.is_some() || takes_away);
         said.accepted_in.is_some() || the_same || !(answers || said.comment.is_some())
     })
 }

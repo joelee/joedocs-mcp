@@ -238,6 +238,31 @@ async fn list_comments_tells_an_emptied_answer_from_none() {
     server.stop().await.unwrap();
 }
 
+/// So is one that they emptied before the question changed, and sent before
+/// they looked at it again: its suggestion is no answer of theirs either
+/// (JD-179 AMD03-D-02).
+#[tokio::test]
+async fn list_comments_tells_an_answer_emptied_before_the_question_changed() {
+    let (server, client) = asking().await.unwrap();
+    send(&server, "wendy", None, &[("D-01", "", "")], true).unwrap();
+    edit(&client, "Which colour?", "Which colour, then?")
+        .await
+        .unwrap();
+    send(&server, "wendy", None, &[], true).unwrap();
+    let set = answers(&client, 2).await.unwrap();
+    assert_eq!(set["status"], "feedback", "{set}");
+    let question = &set["questions"][0];
+    let text = question["question"].as_str().unwrap();
+    assert!(text.starts_with("Which colour, then?"), "{question}");
+    assert_eq!(question["confirmed"], true, "{question}");
+    for key in ["answer", "from", "comment"] {
+        assert!(question.get(key).is_none(), "{question}");
+    }
+    assert_eq!(set["questions"][1]["confirmed"], false, "{set}");
+    client.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
 /// Each kind of answer is named for what it is: an agent must not take a
 /// person's answer to an earlier question for its own suggestion (JD-180
 /// MAJ-01).

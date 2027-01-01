@@ -78,7 +78,7 @@ Each entry of `questions` has:
   | `suggestion` | Your own suggestion, which they left as it was |
   | `earlier` | What they answered before the question changed. They have not confirmed it for the question as it is now, so the question is open: never act on it |
 
-- `confirmed`: `true` when the person gave the answer to this question. `false` for a suggestion, for an earlier answer, and for a question that they did not touch. `true` without an `answer` means that they emptied it on purpose, a suggestion for example: the matter is undecided, so do not go on with your suggestion;
+- `confirmed`: `true` when the person gave the answer to this question. `false` for a suggestion, for an earlier answer, and for a question that they did not touch. `true` without an `answer` means that they emptied it on purpose, a suggestion for example, now or before the question changed: the matter is undecided, so do not go on with your suggestion;
 - `accepted_in`: the comment, such as `JD-42-3`, in which an agent accepted this answer before. It is there when the person finished accepted feedback with these answers: this one is not new;
 - `changed`: whether the file asks something else under this ID now.
 

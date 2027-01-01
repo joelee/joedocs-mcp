@@ -896,6 +896,8 @@ struct Earlier {
     was: Option<String>,
     fits: bool,
     gone: bool,
+    /// Whether the person had left it without an answer.
+    emptied: bool,
     /// What the question takes now.
     takes: &'static str,
 }
@@ -1038,6 +1040,7 @@ impl Earlier {
             was: (was != words).then_some(was),
             fits: earlier.fits,
             gone: earlier.gone,
+            emptied: given.answer.trim().is_empty(),
             takes: match now {
                 Kind::YesNo => "yes or no",
                 Kind::Number => "a number",

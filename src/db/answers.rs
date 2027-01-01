@@ -104,6 +104,19 @@ pub struct SentAnswer {
     pub accepted_in: Option<String>,
 }
 
+impl SentAnswer {
+    /// Whether the person said this to the question: an answer that they gave
+    /// or confirmed, or none on purpose. None on purpose also holds when the
+    /// question changed since and they did not look again, so that nobody
+    /// takes the suggestion for an answer (JD-179 AMD03-D-02).
+    #[must_use]
+    pub fn is_theirs(&self) -> bool {
+        let before = self.previous.as_ref();
+        self.confirmed
+            || self.answer.is_none() && before.is_some_and(|given| given.answer.trim().is_empty())
+    }
+}
+
 /// A question a live file asks now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuestionRow {
