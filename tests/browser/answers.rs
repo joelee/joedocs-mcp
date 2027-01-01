@@ -787,7 +787,9 @@ async fn a_page_left_behind_answers_its_own_file(page: &Page) -> TestResult<()> 
     )
     .await?;
     point(s, "[data-ua-check] [type=submit]").await?;
-    wait_words(s, "[data-ua-top]", "You submitted your answers as").await?;
+    // What the page says at the top goes at once: with the check closed, it
+    // takes in the revision that waited, and shows the other file.
+    wait_words(s, "nav.tabs", "Comments (1)").await?;
     let sent = last_sent(page, &id).await?;
     ensure(sent["answers"]["file"] == "first", || {
         format!("sent {sent}")
