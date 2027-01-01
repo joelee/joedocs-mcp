@@ -2087,6 +2087,57 @@ fn document_commands_convert_move_and_restore_files() {
     run(&["check"]).success();
 }
 
+/// JD-179 D-23, on the command line: a file that was archived, came back and
+/// was renamed gets its old name back, with no second file.
+#[test]
+fn restore_file_takes_a_renamed_file_back() {
+    let root = TempDir::new().unwrap();
+    renamed_after_an_archive(root.path()).unwrap();
+    let run = |args: &[&str]| cmd(root.path()).args(args).assert();
+    run(&["document", "restore-file", "JD-1", "a", "--version", "2"])
+        .success()
+        .stdout(
+            "Restored a of JD-1 as it was at revision 2, now revision 6: joedocs/home/Plan/a.md\n",
+        );
+    let store = library_store(root.path()).unwrap();
+    let files = store.list_files("JD-1", None).unwrap();
+    let files: Vec<&str> = files.iter().map(|file| file.file.as_str()).collect();
+    assert_eq!(files, ["Plan", "a"]);
+    run(&["check"]).success();
+}
+
+/// JD-1 "Plan", whose file `a` (revision 2) was archived, came back and is
+/// called `b` now (revision 5).
+fn renamed_after_an_archive(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    use joedocs::store::{Actor, NewDocument, NewFile};
+    cmd(root).arg("init").assert().success();
+    cmd(root)
+        .args(["project", "add", "joedocs", "--key", "JD"])
+        .assert()
+        .success();
+    let mut store = library_store(root)?;
+    let actor = Actor::new("laptop", "test");
+    let document = NewDocument {
+        project: "joedocs".into(),
+        title: "Plan".into(),
+        content: "x\n".into(),
+        multifile: true,
+        ..NewDocument::default()
+    };
+    store.create(&actor, document)?;
+    let file = NewFile {
+        document_id: "JD-1".into(),
+        file: "a".into(),
+        content: "a\n".into(),
+        ..NewFile::default()
+    };
+    store.create_file(&actor, &file)?;
+    store.archive_file(&actor, "JD-1", "a", None, None)?;
+    store.restore_file(&actor, "JD-1", "a", 2)?;
+    store.rename_file(&actor, "JD-1", "a", "b", None)?;
+    Ok(())
+}
+
 /// JD-164 D-19: `--rewrite-links` is off unless given, and says which
 /// documents it changed.
 #[test]

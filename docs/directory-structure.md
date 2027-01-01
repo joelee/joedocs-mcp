@@ -44,7 +44,8 @@
 ├── .claude-plugin/marketplace.json  Claude Code plugin marketplace catalog (/plugin marketplace add)
 ├── plugins/joedocs/        The Claude Code plugin: .claude-plugin/plugin.json and .mcp.json only (the server serves the skills; just plugin-skills checks)
 ├── examples/scratch_seed.rs   The scratch server's sample data, written over MCP (not published)
-├── examples/scratch/approver.rs  The sample's person, who approves through the web interface (a module of scratch_seed.rs, not an example)
+├── examples/scratch/approver.rs  The sample's person, who approves and answers questions through the web interface (a module of scratch_seed.rs, not an example)
+├── examples/scratch/questions.rs  The sample documents with questions, with answers in every status, and with answers to finish later (a module of scratch_seed.rs, not an example)
 ├── examples/board_drive.rs    The writes just board-drive makes, over MCP (not published)
 ├── examples/board_drive_showcase.rs  The showcase's agents and their writes, over MCP, and its reset's copy of dev (not published)
 ├── examples/common/drive.rs   The MCP client and pauses the drive examples share (a module, not an example)
@@ -53,7 +54,7 @@
 ├── .env.example            Supported secret variables with placeholders
 ├── .gitleaks.toml          Secret-scan rules and allowlists
 ├── .githooks/pre-commit    Git hook running `just pre-commit` (enabled by just setup)
-├── templates/              Askama templates of the admin web interface (compiled into the binary); filter_parts.html holds the shared picker macro; print.html is the print page, star.html the star toggle, nav_item.html one item of the side menu with its pinned projects, pin.html the Pin button and pin_reply.html what htmx gets back from it (JD-159), overview_panels.html the Overview's Starred and Recently viewed, which an unstar there gets back alone (JD-156), suggest.html (with suggest_row.html) the top bar's suggestion list, search_tips.html the tips its empty search box shows (JD-168), link_map.html the document page's link map, and card_reason.html the attention line the Board's cards and the map's cards share; users_results.html is the Users table and project_roles_results.html a project's Roles table, each swapped by htmx when Hide inactive users changes, and user.html a user's own page; comments.html is the Comments tab, comment_form.html the comment page; markdown_editor.html is the Markdown editor every Markdown form includes, markdown_picker.html its quick-link picker and markdown_help.html its Markdown help dialog, both included after the form (JD-141); document_edit.html is the edit page, document_new.html the create page, file_new.html the new file page (JD-159), new_fields.html the create page's Project, Type and Status fields, tags_field.html the Tags field the three pages share, upload_dialog.html the dialog that asks for a `.md` file, uploaded.html the notice of what the file filled in and kept_keys.html the front matter keys kept and left out (JD-159), and project_file_edit.html a project's AGENTS.md or ABOUT.md in the editor; skills.html is the Skills page and skill.html one skill's (JD-156); approvals.html is the Approvals tab, approval_form.html the page that answers a request and approval_withdraw.html the one that withdraws an approval, with their shared parts approval_requests.html (the notices), approval_head.html and approval_facts.html (one approval) and approval_code.html (the code's field) (JD-173)
+├── templates/              Askama templates of the admin web interface (compiled into the binary); filter_parts.html holds the shared picker macro; print.html is the print page, star.html the star toggle, nav_item.html one item of the side menu with its pinned projects, pin.html the Pin button and pin_reply.html what htmx gets back from it (JD-159), overview_panels.html the Overview's Starred and Recently viewed, which an unstar there gets back alone (JD-156), suggest.html (with suggest_row.html) the top bar's suggestion list, search_tips.html the tips its empty search box shows (JD-168), link_map.html the document page's link map, and card_reason.html the attention line the Board's cards and the map's cards share; users_results.html is the Users table and project_roles_results.html a project's Roles table, each swapped by htmx when Hide inactive users changes, and user.html a user's own page; comments.html is the Comments tab, comment.html one comment on it, comment_form.html the comment page; markdown_editor.html is the Markdown editor every Markdown form includes, markdown_picker.html its quick-link picker and markdown_help.html its Markdown help dialog, both included after the form (JD-141); document_edit.html is the edit page, document_new.html the create page, file_new.html the new file page (JD-159), new_fields.html the create page's Project, Type and Status fields, tags_field.html the Tags field the three pages share, upload_dialog.html the dialog that asks for a `.md` file, uploaded.html the notice of what the file filled in and kept_keys.html the front matter keys kept and left out (JD-159), and project_file_edit.html a project's AGENTS.md or ABOUT.md in the editor; skills.html is the Skills page and skill.html one skill's (JD-156); approvals.html is the Approvals tab, approval_form.html the page that answers a request and approval_withdraw.html the one that withdraws an approval, with their shared parts approval_requests.html (the notices), approval_head.html and approval_facts.html (one approval) and approval_code.html (the code's field) (JD-173); answers_top.html, answers_side.html and answers_panel.html are what a document page has for answering its questions: the line at the top, the part of the right panel, and the bar, the panel and the check (JD-179)
 ├── docs/                   Maintained documentation (rules in docs/AGENTS.md)
 │   ├── deployment.md       Running a server: systemd, brew services, Tailscale, operations
 │   ├── docker.md           Docker installation: the published image, volumes, configuration, backups
@@ -120,10 +121,11 @@
 │   │   ├── files.rs        Files of multi-file documents and the files each revision changed
 │   │   ├── comments.rs     Comment rows and their search index (comments, comment_fts, last_comment_seq; JD-137)
 │   │   ├── approvals.rs    Approval rows and the kind of each (approvals, last_approval_seq; JD-173)
+│   │   ├── answers.rs      The questions of live files, the sets of answers to them, and the unsent answers (questions, answer_sets, unsent_answers; JD-179)
 │   │   ├── links.rs        A document's front matter links: values shaped like IDs in its files, and other documents' values naming it (JD-122); the links table of links in text, and sub-files' headings (JD-138)
 │   │   ├── search.rs       Search index upkeep (doc_fts and the title index doc_titles) and the search query
 │   │   ├── suggest.rs      The top bar's suggestion queries: by ID, by title (doc_titles), by text, the title word list (JD-112)
-│   │   └── migrations/     Embedded .sql files (0001_core, 0002_audit, 0003_search, 0004_admin, 0005_files, 0006_web_sessions, 0007_users, 0008_sign_in_lock, 0009_user_marks, 0010_web_ui_config, 0011_key_names, 0012_titles, 0013_project_owner, 0014_status_changed, 0015_comments, 0016_doc_links, 0017_roles, 0018_file_created_key, 0019_approvals)
+│   │   └── migrations/     Embedded .sql files (0001_core, 0002_audit, 0003_search, 0004_admin, 0005_files, 0006_web_sessions, 0007_users, 0008_sign_in_lock, 0009_user_marks, 0010_web_ui_config, 0011_key_names, 0012_titles, 0013_project_owner, 0014_status_changed, 0015_comments, 0016_doc_links, 0017_roles, 0018_file_created_key, 0019_approvals, 0020_answers)
 │   ├── document/
 │   │   ├── mod.rs          Slugs and re-exports
 │   │   ├── id.rs           Project keys and DocumentId (JD-42)
@@ -131,6 +133,8 @@
 │   │   ├── file.rs         FilePath: paths of files inside a multi-file document
 │   │   ├── headings.rs     A file's headings and their addresses on its page, and finding the one a quick link names
 │   │   ├── links.rs        Wiki links in a body, by the web renderer's parser options; quick links, every link in a body for the links table, where a body writes its quick links to files, and a file's first heading
+│   │   ├── questions.rs    The questions of a body: their markers, what each asks, and the mistakes a write is refused for (JD-179; tests in questions_tests.rs)
+│   │   ├── signs.rs        Reads a body with a character in the place of each question's marker, so that the Markdown around it stays as it is
 │   │   ├── front_matter.rs Key classes, parse, render, change rules (documents and their files)
 │   │   ├── keys.rs         The front matter key list: key files, merging the layers, checking a change, the project fields' rules (JD-124)
 │   │   └── keys_default.toml The built-in key list, compiled into the binary
@@ -141,6 +145,7 @@
 │   │   ├── user_api.rs     The admin API's user routes: sign-in, setup, me, devices, users
 │   │   ├── auth.rs         Bearer key middleware and Caller
 │   │   ├── tools.rs        Tool parameters, results and handlers
+│   │   ├── answer_tools.rs respond_to_answers' parameters and result, and the answers of a comment
 │   │   ├── approval_tools.rs list_approvals' parameters and result
 │   │   ├── change_tools.rs check_for_changes' parameters and result, and its position to send back
 │   │   ├── comment_tools.rs The comment tools' parameters and results (add_comment, edit_comment, list_comments)
@@ -154,8 +159,8 @@
 │   │   ├── pins.rs         The projects a user pinned to the side menu, and their cookie (JD-159)
 │   │   ├── session.rs      Session cookie, CSRF token, same-origin and HTTPS rules
 │   │   ├── assets.rs       Static files, and the generated themes.css and web app manifest, under content-hashed paths
-│   │   ├── assets/         app.css, app.js, board.js (the Board), filters.js (the filter parts: pills, picker, chips), document.js (a live document page), editor.js (the Markdown editor, JD-141), the icons (favicon.svg, favicon.ico, apple-touch-icon.png and android/, the web app manifest's, from the maintainer's icon set; icons/, the side menu's SVGs), and vendor/ (htmx, Pele and highlight.js, each with its licence, and vendored.toml, their packages, versions and SHA-256, checked by a test against the files and package-lock.json)
-│   │   ├── reasons.rs      Why a document needs a person now, as cards say it: its attention flag and its requests for approval (JD-173)
+│   │   ├── assets/         app.css, app.js, board.js (the Board), filters.js (the filter parts: pills, picker, chips), document.js (a live document page), answers.js (answering a document's questions on its page, JD-179), editor.js (the Markdown editor, JD-141), the icons (favicon.svg, favicon.ico, apple-touch-icon.png and android/, the web app manifest's, from the maintainer's icon set; icons/, the side menu's SVGs), and vendor/ (htmx, Pele and highlight.js, each with its licence, and vendored.toml, their packages, versions and SHA-256, checked by a test against the files and package-lock.json)
+│   │   ├── reasons.rs      Why a document needs a person now, as cards say it: its requests for approval, its questions that wait and its attention flag (JD-173, JD-179)
 │   │   ├── icons.rs        The side menu's icons as one inline SVG sprite per page
 │   │   ├── markdown.rs     Markdown (wiki links, callouts, embeds) to safe HTML, and the links it resolved (tests in markdown_tests.rs)
 │   │   ├── markdown_help.rs  The editor's Markdown help: each example and key (each example checked against the renderer)
@@ -164,7 +169,7 @@
 │   │   ├── quick_links.rs  What a quick link opens and how it reads, inside and outside the reader's project set
 │   │   ├── plantuml.rs     How PlantUML diagrams are drawn (CLI, server or source) and the server URL encoding
 │   │   ├── themes/         Themes (0.6.6): mod.rs (the catalogue: the built-in, bundled and themes-directory themes, the keys' checks, themes.css), palette.rs (the palette reader), colour.rs (contrast, mixing, OKLCH), generate.rs (the tokens from a palette and the pair list), palettes/ (the bundled palettes and their licences)
-│   │   └── pages/          One module per workspace: login, setup, overview, documents, document, comments (the Comments tab, the comment page, removal and restore; JD-137), editing (the editor's preview, the edit and create pages and the one check every web action asks, `may`, with the person's roles; JD-141, JD-148), upload (the create page or the new file page filled in from a `.md` file, whose front matter it reads; JD-159), attention (the page that resolves a document's attention flag with a comment; JD-159), approvals (the requests a document's page shows, the page that answers one, the page that withdraws an approval, and the Approvals tab; JD-173), history, search, projects (and each project's page, with its history, diffs, `AGENTS.md` notice, fields and key file), project_roles and project_keys (a project page's Roles and Keys sections, for its admins; JD-148), front_matter (the Front matter keys page, JD-124), keys (and each key's page), users (and Account), user (a user's own page, with their email and their role on every project; JD-148 amendment 01), skills (the skills the server serves, and each one's page; JD-156), audit, archive, maintenance; filters.rs, the filter parts' server side shared by the Board and Documents; text_filters.rs, what the Search page says of the filters typed in Words (JD-168); view.rs, the projects a session views under its active project set (JD-100)
+│   │   └── pages/          One module per workspace: login, setup, overview, documents, document, comments (the Comments tab, the comment page, removal and restore; JD-137), editing (the editor's preview, the edit and create pages and the one check every web action asks, `may`, with the person's roles; JD-141, JD-148), upload (the create page or the new file page filled in from a `.md` file, whose front matter it reads; JD-159), attention (the page that resolves a document's attention flag with a comment; JD-159), approvals (the requests a document's page shows, the page that answers one, the page that withdraws an approval, and the Approvals tab; JD-173), answers (the routes that save, send and revoke a person's answers to a document's questions; JD-179), answering (what a document's page shows for them: the controls, the panel, the check and who gets which; JD-179), answer_cards (what the Comments tab says of a comment that holds answers; JD-179), history, search, projects (and each project's page, with its history, diffs, `AGENTS.md` notice, fields and key file), project_roles and project_keys (a project page's Roles and Keys sections, for its admins; JD-148), front_matter (the Front matter keys page, JD-124), keys (and each key's page), users (and Account), user (a user's own page, with their email and their role on every project; JD-148 amendment 01), skills (the skills the server serves, and each one's page; JD-156), audit, archive, maintenance; filters.rs, the filter parts' server side shared by the Board and Documents; text_filters.rs, what the Search page says of the filters typed in Words (JD-168); view.rs, the projects a session views under its active project set (JD-100)
 │   ├── search/
 │   │   ├── mod.rs          Re-exports and the Invalid error
 │   │   ├── query.rs        Query grammar and FTS5 expressions (the full search's and the suggestion steps')
@@ -219,12 +224,16 @@
 │       ├── beside.rs       What comments and approvals share: moving, archiving, checking and verifying the files kept beside a document's own
 │       ├── approvals_tests.rs, approving_tests.rs, stated_tests.rs Store tests of the approvals (modules of tests.rs)
 │       ├── comment_changes.rs Editing (its author only), removing and restoring a comment
+│       ├── answers.rs      Answers to a document's questions (JD-179): a person's form, saving, sending as a comment, accepting, returning and revoking
+│       ├── answer_status.rs Whether a question is still the same, where each set of answers stands, what waits, and what a form shows
 │       ├── comment_list.rs Listing a document's comments a page at a time (list_comments)
 │       ├── changes.rs      What changed in some documents and their reviews since a position (check_for_changes)
 │       ├── changes_tests.rs Store tests of what changed since a position (a module of tests.rs)
 │       ├── comment_replay.rs Replaying comment commits in reindex, through moves and archives
 │       ├── attention_tests.rs Store tests of resolving an attention flag (a module of tests.rs)
 │       ├── comments_tests.rs Store tests of comments (a module of tests.rs)
+│       ├── questions_tests.rs Store tests of the check on a question's marker (a module of tests.rs)
+│       ├── answers_tests.rs Store tests of the answers to questions (a module of tests.rs)
 │       ├── variables.rs    The server-filled ${...} variables in front matter (JD-102)
 │       ├── tests.rs        Store unit tests (temp vault, real git)
 │       ├── key_files_tests.rs, key_check_tests.rs, project_fields_tests.rs, convert_all_tests.rs Store tests of the key files, the key checks, the project fields and the conversion (modules of tests.rs)
@@ -236,15 +245,24 @@
     ├── admin.rs            Admin commands through the binary
     ├── admin_api.rs        The admin API: off by default, login, lockout, sessions, audit
     ├── browser.rs          Ignored tests of the page scripts in headless Chrome and Firefox (just test-browser)
+    ├── browser/answer_cards.rs Sets of answers on the Comments tab in the browsers (a module of browser.rs)
+    ├── browser/answers.rs  Answering a document's questions, and what a live update waits for, in the browsers (a module of browser.rs)
     ├── browser/approvals.rs The approval pages in the browsers (a module of browser.rs)
+    ├── browser/back.rs     Back, Forward and a reload on the pages with filters, in the browsers (a module of browser.rs)
+    ├── browser/lights.rs   The Board in the browsers: cards that light up and go out, a refresh, folds, a card's menu and preview (a module of browser.rs)
     ├── browser/on_this_page.rs The indent of "On this page" in the browsers (a module of browser.rs)
+    ├── browser/questions.rs The questions of a document in the browsers (a module of browser.rs)
+    ├── browser/restore.rs  Restoring a renamed file in the browsers (a module of browser.rs)
     ├── client.rs           Client mode: login, sessions, prompts, parity with local commands
     ├── common/mod.rs       Shared MCP client and raw HTTP helpers
     ├── common/codes.rs     A wrong authenticator code for web.rs and browser.rs, wrong at any time
+    ├── common/mistakes.rs  Each mistake that a question's marker can have, in a text of its own, for mcp.rs, web.rs and the unit tests
+    ├── common/old_text.rs  Puts such a text in the vault as an older version wrote it, for mcp.rs and web.rs
     ├── common/webdriver.rs The WebDriver client and driver start-up of browser.rs
     ├── deployment.rs       Ignored black-box suite for a running server (just docker-test)
     ├── files.rs            Multi-file documents: files, conflicts, folders, history, search, reindex
     ├── fixtures/events-extension/  The MCP Events extension's example messages (README.md names the spec commit)
+    ├── fixtures/questions/ A document that asks in every kind of place, for the tests of the questions
     ├── fixtures/skills-extension/  Replies of the MCP Skills extension under both protocol versions, and the two skills they serve (README.md names the spec commit)
     ├── ci_workflows.rs     ci.yml has no macOS job (its run is the README's badge), and macos.yml pins the tools ci.yml pins
     ├── cli.rs              End-to-end tests of the binary
@@ -254,8 +272,10 @@
     ├── key_rename.rs       Renaming a front matter key across a project: documents and files, all or nothing
     ├── licence_notices.rs  about.toml agrees with deny.toml and the release targets; the template keeps its NOTICE marker; both release workflows install cargo-about with its command
     ├── mcp.rs              Every tool over HTTP, grants, Host/Origin, serve
+    ├── mcp/answers.rs      Answers to questions: what list_comments gives of them, respond_to_answers, and answers in the change reports (a module of mcp.rs)
     ├── mcp/approvals.rs    Approvals: what a key's writes record, list_approvals, and approvals in the change reports (a module of mcp.rs)
     ├── mcp/events.rs       The MCP Events extension on the wire (a module of mcp.rs)
+    ├── mcp/questions.rs    A mistake in a question's marker, refused by every writing tool (a module of mcp.rs)
     ├── runner_gate.rs      scripts/runner-gate.sh: a job with no runner may pass with a warning, a job that ran and failed never does
     ├── reindex.rs          Rebuilds: identical, after a lost write or database, relinking renames and moves
     ├── relink.rs           A rename or a move that rewrites the links to it: forms, scope, all or nothing
@@ -266,8 +286,13 @@
     ├── user_api.rs         The admin API's user routes: sign-in, setup, lock, devices, users, deprecation
     ├── user_client.rs      joedocs auth ... and remote user commands: TOTP setup, devices, credential choice
     ├── web.rs              The admin web interface: pages, sessions, checks, audit, parity with the commands, accessibility
+    ├── web/answer_cards.rs Sets of answers on the Comments tab: where each stands, its buttons, and the accepted ones at the top (a module of web.rs)
+    ├── web/answering.rs    What a document's page has for answering its questions, by role and by state (a module of web.rs)
+    ├── web/answers.rs      Answering through the routes: saving, sending and revoking, by role, and what is refused and audited (a module of web.rs)
     ├── web/approvals.rs    Requests, approving, feedback, withdrawing and the Approvals tab (a module of web.rs)
-    └── web/on_this_page.rs "On this page": the levels listed, their steps, and skills (a module of web.rs)
+    ├── web/lights.rs       What a card says while questions wait, beside its other reasons, and on the Overview and the link map (a module of web.rs)
+    ├── web/on_this_page.rs "On this page": the levels listed, their steps, and skills (a module of web.rs)
+    └── web/questions.rs    A mistake in a question's marker, refused when a page saves and shown in the preview (a module of web.rs)
 ```
 
 Unit tests live next to the code in `#[cfg(test)] mod tests`. Integration tests in `tests/` run the compiled binary with a cleared environment in a temporary directory, or drive the library's store against a temporary vault. Tests that touch history need `git` on `PATH`.

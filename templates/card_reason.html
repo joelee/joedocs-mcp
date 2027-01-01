@@ -1,1 +1,1 @@
-{% if let Some(reasons) = card.attention %}{% for reason in reasons.lines() %}<p class="bcard-reason{% if reason.asks %} bcard-asks{% endif %}">{% include "reason.html" %}</p>{% endfor %}{% endif %}
+{% if let Some(reasons) = card.attention %}{% for reason in reasons.lines() %}<p class="bcard-reason{% if !reason.is_flag() %} bcard-asks{% endif %}">{% include "reason.html" %}</p>{% endfor %}{% endif %}

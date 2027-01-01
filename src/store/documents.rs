@@ -15,7 +15,7 @@ use std::fmt::Write as _;
 
 use crate::db::{self, Connection, DocumentRow, FileChange, ListAcrossQuery, RevisionRow, Sort};
 use crate::document::front_matter::{self, Fields};
-use crate::document::{DocumentId, Header, check_document_title, file_stem};
+use crate::document::{DocumentId, Header, check_document_title, file_stem, questions};
 use crate::history::{Commit, History};
 
 /// Most items one listing page may return.
@@ -311,6 +311,12 @@ impl Action {
         Self::Relink,
     ];
 
+    /// Whether it changes a file with a text the client gives: one that
+    /// brings back, moves or relinks a file does not (JD-179 D-06).
+    pub(super) fn brings_text(self) -> bool {
+        matches!(self, Self::Update | Self::Edit | Self::Append)
+    }
+
     /// The action whose trailer value is `name`; no release has written
     /// another (JD-84 REQ-02).
     pub(super) fn from_name(name: &str) -> Option<Self> {
@@ -416,6 +422,7 @@ impl Store {
             restore_keys: None,
         };
         let (doc_type, status, title, mut extra) = self.check_new(&request, &vars)?;
+        check_questions(None, &request.content)?;
         if let Some(key) = actor.key_id() {
             extra.insert("created_by_key".to_owned(), key.into());
         }
@@ -823,6 +830,8 @@ impl Store {
         row.archive_reason = Some(reason.clone());
         db::save_document(&tx, &row)?;
         db::unindex_document(&tx, &row)?;
+        // The answers nobody has sent yet go with it (JD-179 D-13).
+        db::clear_unsent_of_document(&tx, &row.id)?;
 
         let file = paths.home.join(&row.path);
         let mut journal = Journal::default();
@@ -1261,7 +1270,17 @@ fn checked_draft(
         body: parsed.body.to_owned(),
     };
     edit_checked(&mut draft, settings, vars, request.reason.as_deref(), edit)?;
+    if request.action.brings_text() {
+        check_questions(Some(parsed.body), &draft.body)?;
+    }
     Ok((row, draft))
+}
+
+/// Refuses a mistake in the marker of a question (JD-179 D-06) that a write
+/// makes, which turns the body `before`, if there was one, into `after`.
+pub(super) fn check_questions(before: Option<&str>, after: &str) -> Result<(), Error> {
+    questions::check(before, after)
+        .map_err(|refusal| Error::invalid("content", format!("{refusal}. Nothing was written")))
 }
 
 /// Where the new document `id` goes, with its project, type and title.

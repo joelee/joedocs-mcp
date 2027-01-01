@@ -8,6 +8,31 @@
   // they change) can hide what is there for browsers without them.
   document.documentElement.classList.add("js");
 
+  // The page shows what its address says (JD-178). htmx marks the history
+  // entries it makes and loads the page again on Back and Forward between
+  // them, but only from the moment it listens. Pressed before that, on a
+  // page still loading, they change nothing but the address: so the address
+  // the page was loaded from is compared with the one it has now, here and
+  // once htmx listens, and the page is loaded again when they differ.
+  const catchUpWithAddress = () => {
+    const loaded = performance.getEntriesByType("navigation")[0]?.name ?? "";
+    if (!history.state?.htmx || !loaded.startsWith(`${location.origin}/`)) {
+      return;
+    }
+    const { pathname, search } = new URL(loaded);
+    if (pathname !== location.pathname || search !== location.search) {
+      location.reload();
+    }
+  };
+  catchUpWithAddress();
+  document.addEventListener("htmx:after:process", (event) => {
+    // The whole page is processed once, right after htmx starts to listen;
+    // later it is the part a request replaced, when the addresses may differ.
+    if (event.target === document.body) {
+      catchUpWithAddress();
+    }
+  });
+
   const THEME_KEY = "joedocs-theme";
   const WIDTH_KEY = "joedocs-width";
   const MENU_KEY = "joedocs-menu";
@@ -1205,8 +1230,10 @@
   }
 
   // Signing out removes every editor draft kept in this browser (JD-141
-  // D-12): `joedocs-draft:` keys, which `editor.js` writes; and every list
-  // of earlier searches (JD-164 AMD01-D-10): `joedocs-searches:` keys.
+  // D-12): `joedocs-draft:` keys, which `editor.js` writes; every list of
+  // earlier searches (JD-164 AMD01-D-10): `joedocs-searches:` keys; and the
+  // answers the server does not have yet (JD-179 D-13): `joedocs-answers:`
+  // keys, which `answers.js` writes.
   document.addEventListener("submit", (event) => {
     const form = event.target;
     if (!(form instanceof HTMLFormElement) || form.getAttribute("action") !== "/admin/logout") {
@@ -1216,7 +1243,7 @@
       const kept = [];
       for (let i = 0; i < localStorage.length; i += 1) {
         const key = localStorage.key(i);
-        if (key?.startsWith("joedocs-draft:") || key?.startsWith("joedocs-searches:")) {
+        if (key?.startsWith("joedocs-draft:") || key?.startsWith("joedocs-searches:") || key?.startsWith("joedocs-answers:")) {
           kept.push(key);
         }
       }
@@ -1955,6 +1982,15 @@
       setUpSorting(region);
       setUpFiles(region);
       setUpPanel(region);
+    }
+  });
+  // answers.js put a part of the page in place.
+  document.addEventListener("joedocs:placed", (event) => {
+    if (event.target instanceof Element) {
+      drawDiagrams(event.target);
+      highlightCode(event.target);
+      expandImages(event.target);
+      setUpPanel(event.target);
     }
   });
 

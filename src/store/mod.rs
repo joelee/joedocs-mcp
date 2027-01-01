@@ -20,6 +20,8 @@
 
 mod admin_files;
 mod admin_tokens;
+mod answer_status;
+mod answers;
 mod approval_replay;
 mod approvals;
 mod approving;
@@ -81,6 +83,14 @@ pub use admin_files::{MoveOptions, MovedFile};
 pub use admin_tokens::{
     AdminRefusal, CreatedAdminToken, LOCK_SECONDS, MAX_FAILED_LOGINS, OpenedSession, WebSession,
 };
+pub use answer_status::{
+    AnswerFrom, AnswerStatus, AnsweredFile, EarlierAnswer, FormQuestion, ShownAnswer, StandingSet,
+    Waiting, WaitingQuestion,
+};
+pub use answers::{
+    AnswerChange, AnswerForm, AnswerPage, AnswersResponse, ChangedAnswers, SaidLine, SaveAnswers,
+    SendAnswers, question_address, said_lines, set_opening,
+};
 pub use approvals::{
     APPROVAL_KEYS, APPROVALS_DIR, APPROVALS_PATTERN, Approval, ApprovalId, ApprovalPage,
     ApprovalsRequest, ApprovedText, InvalidApprovalId,
@@ -92,8 +102,8 @@ pub use audit::{AuditPage, AuditRequest, MAX_AUDIT_LIMIT};
 pub use backup::Snapshot;
 pub use changes::{
     AttentionChange, Changes, DocumentChange, Followed, MAX_CHECKED_DOCUMENTS,
-    MAX_FOLLOWED_REVIEWS, MAX_LISTED_CHANGES, NewApprovalMade, NewCommentMade, NewRevision,
-    Position, Standing, Stands, StatusChange,
+    MAX_FOLLOWED_REVIEWS, MAX_LISTED_CHANGES, NewAnswersMade, NewApprovalMade, NewCommentMade,
+    NewRevision, Position, Standing, Stands, StatusChange,
 };
 pub use check::CheckReport;
 pub use comment_changes::{EditedComment, RemovedComment, RestoredComment};
@@ -206,6 +216,21 @@ pub enum Error {
     /// refused as `permission_denied`.
     #[error("{0}")]
     CommentDenied(String),
+    /// A person's answers do not stand as the call needs them, or changed
+    /// since the page showed them (JD-179 D-14, D-17): refused as
+    /// `conflict`.
+    #[error("{message}")]
+    AnswersConflict {
+        /// The document's ID.
+        document: String,
+        /// The ID of the comment that holds the answers, when it is about
+        /// sent ones.
+        comment: Option<String>,
+        /// Where those stand.
+        status: Option<AnswerStatus>,
+        /// What stands in the way.
+        message: String,
+    },
     /// The person's role does not allow it (JD-148 D-08): refused as
     /// `403 role_required`, with the role needed.
     #[error("{0}")]
@@ -343,6 +368,18 @@ pub enum Error {
         /// The configured limit.
         limit: u64,
     },
+    /// A comment that holds answers would leave no room for an accept and a
+    /// revoke (JD-179 AMD01-D-10).
+    #[error(
+        "the comment that holds the answers would be {size} bytes, over the limit of {limit} \
+         (server.max_document_bytes, less what an accept and a revoke add)"
+    )]
+    AnswersTooLarge {
+        /// Size of the comment.
+        size: u64,
+        /// The limit for it.
+        limit: u64,
+    },
     /// `joedocs init` has not been run.
     #[error("JoeDocs is not initialised (state directory {0}); run `joedocs init`")]
     NotInitialised(PathBuf),
@@ -446,10 +483,12 @@ impl Error {
                 | Self::Conflict { .. }
                 | Self::AttentionChanged { .. }
                 | Self::RequestChanged { .. }
+                | Self::AnswersConflict { .. }
                 | Self::ProjectConflict { .. }
                 | Self::KeyFileConflict { .. }
                 | Self::FrontMatterKey { .. }
                 | Self::TooLarge { .. }
+                | Self::AnswersTooLarge { .. }
                 | Self::NotInitialised(_)
                 | Self::HomeNotEmpty(_)
         )

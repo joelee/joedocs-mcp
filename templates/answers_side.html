@@ -1,0 +1,12 @@
+<div class="ua-side" data-ua-side>{% if view.started || view.locked || view.has_accepted() %}
+    <section aria-labelledby="ua-side-heading">
+      <details class="side-fold" data-fold="answers" open><summary><h2 id="ua-side-heading">User response</h2></summary>
+      {% if let Some(sent) = view.sent %}<p class="ua-side-state"><span class="badge ua-cap {{ sent.capsule.class }}">{{ sent.capsule.word }}</span> <a href="{{ sent.href }}">{{ sent.id }}</a></p>{% endif %}
+      <ul class="side-list">
+        {% for question in view.questions %}{% let row = question.row(*view.locked) %}
+        <li><a href="#{{ question.anchor() }}" data-ua-act="open" data-ua-id="{{ question.id }}"><code>{{ question.id }}</code> {% if !row.is_empty() %}{{ row }}{% else %}<span class="hint">{% if view.locked %}not answered{% else if question.required %}needed{% else %}open{% endif %}</span>{% endif %}</a></li>
+        {% endfor %}
+      </ul>
+      </details>
+    </section>
+{% endif %}</div>

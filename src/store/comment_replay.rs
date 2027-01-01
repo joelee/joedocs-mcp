@@ -5,9 +5,10 @@
 use std::collections::{BTreeMap, HashSet};
 
 use super::Error;
+use super::answers::set_in;
 use super::comments::{COMMENT_ACTION_TRAILER, COMMENT_TRAILER, COMMENTS_DIR, CommentId};
 use super::documents::sha256;
-use crate::db::CommentRow;
+use crate::db::{self, AnswerSetRow, CommentRow};
 use crate::document::front_matter;
 use crate::history::{Change, History, Logged};
 
@@ -18,6 +19,9 @@ pub(super) struct Comments {
     pub(super) by_number: BTreeMap<u64, ReplayComment>,
     /// The highest number given.
     pub(super) last: u64,
+    /// The comment commits so far, for the order sets of answers were sent
+    /// and revoked in.
+    commits: usize,
 }
 
 /// One comment, as replayed so far.
@@ -31,6 +35,10 @@ pub(super) struct ReplayComment {
     content: (String, String),
     /// Time, name and reason, while removed.
     removed: Option<(String, String, String)>,
+    /// Which comment commit of the document added it, and which one revoked
+    /// its answers.
+    added: usize,
+    revoked: Option<usize>,
 }
 
 /// A comment ready to insert, with its text when it is searchable.
@@ -38,6 +46,30 @@ pub(super) struct RebuiltComment {
     pub(super) order: usize,
     pub(super) row: CommentRow,
     pub(super) body: Option<String>,
+    /// The answers it holds, if any, and whether they were given to be
+    /// read: not those of a removed comment.
+    pub(super) set: Option<AnswerSetRow>,
+}
+
+impl RebuiltComment {
+    /// Adds it to the index, with what it holds.
+    pub(super) fn index(self, conn: &db::Connection) -> Result<(), Error> {
+        let id = db::insert_comment(conn, &self.row)?;
+        if let Some(body) = &self.body {
+            db::index_comment(conn, id, body)?;
+        }
+        let Some(set) = self.set else {
+            return Ok(());
+        };
+        let set = AnswerSetRow { comment: id, ..set };
+        db::insert_answer_set(conn, &set, self.row.removed_at.is_some())?;
+        let last = set.revoked.map_or(set.sent_seq, |(_, seq)| seq);
+        let document = &self.row.document_id;
+        if last > db::last_answers_seq(conn, document)? {
+            db::set_last_answers_seq(conn, document, last)?;
+        }
+        Ok(())
+    }
 }
 
 fn bad(commit: &Logged, message: impl Into<String>) -> Error {
@@ -74,6 +106,8 @@ pub(super) fn replay(
     let path = format!("{folder}/{COMMENTS_DIR}/{number}.md");
     let only =
         |change: Change| commit.changes.len() == 1 && commit.changes[0] == (change, path.clone());
+    comments.commits += 1;
+    let step = comments.commits;
     match action {
         "add" => {
             if number <= comments.last {
@@ -99,25 +133,27 @@ pub(super) fn replay(
                     number,
                     content: (commit.id.clone(), path),
                     removed: None,
+                    added: step,
+                    revoked: None,
                 },
             );
             *created += 1;
             Ok(())
         }
-        "edit" | "remove" | "restore" => {
+        "edit" | "remove" | "restore" | "accept" | "return" | "revoke" => {
             let comment = comments
                 .by_number
                 .get_mut(&number)
                 .ok_or_else(|| bad(commit, format!("{id} was never added")))?;
             let (change, removed) = match action {
-                "edit" => (Change::Modified, false),
                 "remove" => (Change::Deleted, true),
-                _ => (Change::Added, false),
+                "restore" => (Change::Added, false),
+                _ => (Change::Modified, false),
             };
             if comment.removed.is_some() != (action == "restore") {
                 return Err(bad(
                     commit,
-                    format!("{id} cannot be {action}d as it stands"),
+                    format!("the {action} of {id} does not fit how it stands"),
                 ));
             }
             if !only(change) {
@@ -125,6 +161,9 @@ pub(super) fn replay(
                     commit,
                     format!("the {action} of {id} must change {path} and nothing else"),
                 ));
+            }
+            if action == "revoke" {
+                comment.revoked = Some(step);
             }
             if removed {
                 let reason = commit
@@ -188,6 +227,9 @@ pub(super) fn rebuild(
     archived: bool,
 ) -> Result<Vec<RebuiltComment>, Error> {
     let mut rebuilt = Vec::with_capacity(comments.by_number.len());
+    // Where the sets were sent and revoked among the comment commits, to
+    // count them as the live store did.
+    let mut positions = Vec::new();
     for comment in comments.by_number.into_values() {
         let (commit, path) = &comment.content;
         let fail = |message: String| Error::Rebuild {
@@ -220,6 +262,11 @@ pub(super) fn rebuild(
             None => (None, None, None),
         };
         let searchable = removed_at.is_none() && !archived;
+        let set = set_in(&parsed.fields).map_err(|e| fail(format!("{path}: {e}")))?;
+        if set.is_some() {
+            positions.push((comment.added, rebuilt.len(), false));
+            positions.extend(comment.revoked.map(|at| (at, rebuilt.len(), true)));
+        }
         rebuilt.push(RebuiltComment {
             order: comment.order,
             row: CommentRow {
@@ -240,7 +287,18 @@ pub(super) fn rebuild(
                 removed_reason,
             },
             body: searchable.then(|| parsed.body.to_owned()),
+            set,
         });
+    }
+    positions.sort_unstable();
+    for (seq, (_, at, revoked)) in (1..).zip(positions) {
+        let Some(set) = &mut rebuilt[at].set else {
+            continue;
+        };
+        match &mut set.revoked {
+            Some((_, position)) if revoked => *position = seq,
+            _ => set.sent_seq = seq,
+        }
     }
     Ok(rebuilt)
 }

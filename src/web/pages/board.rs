@@ -18,11 +18,11 @@ use super::{Chrome, Section};
 use crate::db::Sort;
 use crate::document::links::without_html_comments;
 use crate::store::{
-    DocumentInfo, ListRequest, MAX_LIST_LIMIT, MAX_SEARCH_LIMIT, STARRED, SearchHit, SearchRequest,
-    Store,
+    ApprovalRequested, DocumentInfo, ListRequest, MAX_LIST_LIMIT, MAX_SEARCH_LIMIT, STARRED,
+    SearchHit, SearchRequest, Store, Waiting,
 };
 use crate::web::key_names::{Author, KeyNames};
-use crate::web::reasons::{Reasons, cut};
+use crate::web::reasons::{self, Reasons, cut};
 
 /// The most opening text a preview shows, in characters.
 const PREVIEW_CHARS: usize = 700;
@@ -392,7 +392,10 @@ pub(crate) fn preview(
     let requests = store
         .approval_requests(&fetched.document.id)
         .map_err(|e| WebError::from_store(&e))?;
-    let attention = Reasons::of(attention_reason(&fetched.markdown), &requests);
+    let closed = &state.options.board.closed_statuses;
+    let waiting =
+        reasons::waiting(store, &fetched.document, closed).map_err(|e| WebError::from_store(&e))?;
+    let attention = Reasons::of(attention_reason(&fetched.markdown), &requests, &waiting);
     let names = KeyNames::load(store, state.options.current_key_names)
         .map_err(|e| WebError::from_store(&e))?;
     let d = fetched.document;
@@ -604,7 +607,7 @@ fn grid(
         .change_marker()
         .map_err(|e| WebError::from_store(&e))?
         .unwrap_or_default();
-    let lit = attention(store, projects)?;
+    let lit = attention(store, projects, closed)?;
     let building = building(store, projects, statuses)?;
     let mut found = Vec::new();
     for project in projects {
@@ -838,7 +841,7 @@ pub(crate) fn needing_attention(
     closed: &[String],
 ) -> Result<Vec<(DocumentInfo, Reasons)>, WebError> {
     let mut lit = Vec::new();
-    for (id, reason) in attention(store, projects)? {
+    for (id, reason) in attention(store, projects, closed)? {
         let Ok(info) = store.document_info(&id) else {
             continue;
         };
@@ -851,44 +854,53 @@ pub(crate) fn needing_attention(
 }
 
 /// Documents whose main file has a non-empty `attention` text, or any file
-/// of which asks for an approval (JD-173 REQ-01), with why.
-fn attention(store: &Store, projects: &[String]) -> Result<HashMap<String, Reasons>, WebError> {
+/// of which asks for an approval (JD-173 REQ-01) or has questions that wait
+/// (JD-179 D-15), with why. Questions wait only in a document whose status
+/// is not in `closed`; the caller leaves the other reasons of those out.
+fn attention(
+    store: &Store,
+    projects: &[String],
+    closed: &[String],
+) -> Result<HashMap<String, Reasons>, WebError> {
     // No projects is none, never every project (a search with no project
     // searches them all).
     if projects.is_empty() {
         return Ok(HashMap::new());
     }
-    let mut flags = HashMap::new();
+    // Each document's flag, requests and questions that wait.
+    let mut found: HashMap<String, (Option<String>, Vec<ApprovalRequested>, Waiting)> =
+        HashMap::new();
     for id in matching(store, projects, None, "attention", json!({"exists": true}))? {
         let Ok(fetched) = store.get(&id, None) else {
             continue;
         };
-        if let Some(reason) = attention_reason(&fetched.markdown) {
-            flags.insert(id, reason);
-        }
+        found.entry(id).or_default().0 = attention_reason(&fetched.markdown);
     }
     let mut asks = Map::new();
     asks.insert("approval_requested".to_owned(), json!({"exists": true}));
-    let mut lit = HashMap::new();
-    for hit in matching_files(store, projects, None, &asks)? {
-        let id = hit.document.id;
-        // Once a document, however many of its files ask.
-        if lit.contains_key(&id) {
-            continue;
-        }
+    // Once a document, however many of its files ask.
+    let asking: HashSet<String> = matching_files(store, projects, None, &asks)?
+        .into_iter()
+        .map(|hit| hit.document.id)
+        .collect();
+    for id in asking {
         let Ok(requests) = store.approval_requests(&id) else {
             continue;
         };
-        if let Some(reasons) = Reasons::of(flags.remove(&id), &requests) {
-            lit.insert(id, reasons);
-        }
+        found.entry(id).or_default().1 = requests;
     }
-    for (id, flag) in flags {
-        if let Some(reasons) = Reasons::of(Some(flag), &[]) {
-            lit.insert(id, reasons);
-        }
+    let waiting = store
+        .documents_waiting(projects, closed)
+        .map_err(|e| WebError::from_store(&e))?;
+    for (id, waiting) in waiting {
+        found.entry(id).or_default().2 = waiting;
     }
-    Ok(lit)
+    Ok(found
+        .into_iter()
+        .filter_map(|(id, (flag, requests, waiting))| {
+            Some((id, Reasons::of(flag, &requests, &waiting)?))
+        })
+        .collect())
 }
 
 /// A plan's build, as its builder records it.

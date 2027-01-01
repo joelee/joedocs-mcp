@@ -29,9 +29,11 @@
   --ok-soft: light-dark(var(--l-ok-soft, #e4f3e9), var(--d-ok-soft, #1d3326));
   --warn: light-dark(var(--l-warn, #8a5a00), var(--d-warn, #f2c86b));
   --warn-soft: light-dark(var(--l-warn-soft, #fbf0d9), var(--d-warn-soft, #3a2f17));
-  /* A request for approval (JD-173 AMD01): one orange for every theme, no
-     theme colour yet. A test holds it apart from --warn and --bad. */
-  --request: light-dark(#e65100, #ff7a00);
+  /* What lights a card beside a flag: a request for an approval, orange
+     (JD-173), and open questions, blue-green (JD-179). A theme may set them.
+     A test holds them apart from --warn, --bad and each other. */
+  --request: light-dark(var(--l-request, #e65100), var(--d-request, #ff7a00));
+  --questions: light-dark(var(--l-questions, #007c91), var(--d-questions, #2fd4f0));
   --bad: light-dark(var(--l-bad, #a8261b), var(--d-bad, #ff9a8f));
   --bad-soft: light-dark(var(--l-bad-soft, #fbe6e3), var(--d-bad-soft, #3d2220));
   --added: light-dark(var(--l-added, #e3f4e7), var(--d-added, #1a3323));
@@ -552,6 +554,7 @@ button:disabled, button[aria-busy="true"] { opacity: 0.6; cursor: progress; }
    links under 4.5:1 in some themes. */
 .approval-notice { border-color: var(--request); background: color-mix(in srgb, var(--request) 8%, var(--surface)); }
 .request-mark { color: var(--request); }
+.question-mark { color: var(--questions); font-weight: 700; }
 .agents-notice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); margin-bottom: var(--space-4); }
 .agents-notice p { margin: 0; }
 .agents-notice form.inline { margin: 0; }
@@ -949,6 +952,135 @@ summary.callout-title { cursor: pointer; }
 .qr svg { display: block; width: 100%; height: auto; }
 code.break { overflow-wrap: anywhere; }
 
+/* --- Answering questions (JD-179) ------------------------------------- */
+
+/* The control behind each question, or its answer for who only reads. */
+button.ua {
+  margin-left: 0.35em; padding: 0 0.6em; min-height: 1.75rem; vertical-align: baseline;
+  border: 1px solid var(--accent); border-radius: 999px; background: var(--accent-soft); color: var(--accent);
+  font-size: var(--text-sm); font-weight: 600; line-height: 1.3;
+}
+button.ua:hover { background: var(--surface); }
+button.ua-done { border-color: var(--ok); background: var(--ok-soft); color: var(--ok); }
+button.ua-changed { border-color: var(--warn); background: var(--warn-soft); color: var(--warn); }
+.ua-said { margin-left: 0.35em; padding: 0 0.6em; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-2); color: var(--text); font-size: var(--text-sm); font-weight: 400; }
+td > :is(button.ua, .ua-said):only-child { margin-left: 0; }
+/* A question's address, and the block the panel asks about, stop under the
+   top bar. */
+.markdown :is(.ua-at, button.ua, .ua-said, .ua-now) { scroll-margin-top: calc(var(--ua-top, var(--topbar-h)) + var(--space-3)); }
+.ua-now { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 2px; }
+/* A table cuts off what is outside its cells. */
+:is(td, th).ua-now { outline-offset: -2px; }
+.ua-now-part { outline: none; border-radius: 0; box-shadow: calc(-1 * var(--space-3)) 0 0 var(--surface), calc(-1 * var(--space-3) - 3px) 0 0 var(--accent); }
+
+/* The lines at the top. What waits for an answer has a colour of its own. */
+.ua-top { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.ua-top > span:not(.badge) { overflow-wrap: anywhere; }
+.ua-top-asks { border-color: var(--questions); background: color-mix(in srgb, var(--questions) 8%, var(--surface)); }
+.ua-top .ua-cap { border: 1px solid currentcolor; background: var(--surface); }
+.ua-top a.button { border: 1px solid var(--border); background: var(--surface); color: var(--text); }
+.ua-cap { white-space: nowrap; }
+.ua-cap-sent { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+.ua-cap-old { background: var(--surface-2); color: var(--muted); border-style: dashed; }
+.ua-side-state { margin: 0 0 var(--space-2); }
+
+/* A set of answers on the Comments tab; accepted ones stand at the top. */
+.ua-status { margin: var(--space-2) 0; overflow-wrap: anywhere; }
+/* The top bar has two rows there. */
+@media (max-width: 720px) { .ua-answers { scroll-margin-top: 8rem; } }
+.ua-pins { margin-bottom: var(--space-4); padding: var(--space-3); border: 1px solid var(--ok); border-radius: var(--radius-lg); background: var(--ok-soft); }
+.ua-pins > summary { cursor: pointer; }
+.ua-pins > summary h2 { display: inline; margin: 0; font-size: 1.1rem; }
+.ua-pins[open] > summary { margin-bottom: var(--space-3); }
+.ua-rest { margin: 0 0 var(--space-3); font-size: 1.1rem; }
+.ua-pinned-from { padding: var(--space-2) var(--space-4); border: 1px dashed var(--border); border-radius: var(--radius); overflow-wrap: anywhere; }
+
+.ua-panel { position: fixed; z-index: 4; right: var(--space-4); bottom: calc(var(--space-4) + var(--ua-bar, 0px)); width: 20rem; max-height: calc(100dvh - var(--topbar-h) - var(--ua-bar, 0px) - var(--space-8)); margin: 0; overflow-y: auto; overscroll-behavior: contain; scroll-padding-bottom: 5rem; padding: var(--space-4); border: 1px solid var(--accent); border-radius: var(--radius-lg); background: var(--surface); box-shadow: 0 10px 30px -10px light-dark(rgb(0 0 0 / 0.3), rgb(0 0 0 / 0.8)); }
+.ua-form { display: grid; gap: var(--space-3); margin: 0; }
+.ua-bar[hidden], .ua-panel[hidden], .ua-form[hidden] { display: none; }
+.ua-form, .ua-answer, .ua-choices, .ua-field { grid-template-columns: minmax(0, 1fr); }
+.ua-head { display: flex; justify-content: space-between; align-items: start; gap: var(--space-2); }
+.ua-count { margin: 0; color: var(--muted); font-size: var(--text-sm); }
+.ua-count:focus { outline: none; }
+.ua-count code, .ua-row-q code { white-space: nowrap; }
+.ua-close { flex: none; padding: 0; width: 2rem; height: 2rem; font-size: 1.25rem; line-height: 1; }
+.ua-question { max-height: 32dvh; overflow-y: auto; overflow-wrap: anywhere; font-weight: 600; }
+.ua-question :is(h1, h2, h3, h4, h5, h6) { margin: 0; font-size: 1rem; }
+.ua-question :is(p, ul, ol, table, pre) { margin: 0 0 var(--space-2); font-weight: 400; }
+.ua-question :is(p, li):first-child { font-weight: inherit; }
+.ua-question figure { margin: 0 0 var(--space-2); font-weight: 400; }
+.ua-question > :last-child { margin-bottom: 0; }
+.ua-tag { margin-left: 0.4em; padding: 0 0.5em; border-radius: 999px; background: var(--surface-2); color: var(--muted); font-size: var(--text-sm); font-weight: 400; white-space: nowrap; }
+.ua-needed { background: var(--warn-soft); color: var(--warn); }
+.ua-answer { min-width: 0; margin: 0; padding: 0; border: 0; }
+.ua-choices { display: grid; gap: var(--space-2); }
+.ua-choice { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); padding: var(--space-2) var(--space-3); min-height: 2.75rem; border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; overflow-wrap: anywhere; }
+.ua-choice, .ua-choice label { font-weight: 400; }
+.ua-choice label { display: flex; align-items: center; gap: var(--space-2); cursor: pointer; }
+.ua-choice:hover { border-color: var(--accent); }
+.ua-choice:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.ua-choice input[type="text"] { flex: 1 1 9rem; min-width: 0; }
+.ua-field { display: grid; gap: var(--space-2); }
+.ua-field > input, .ua-field > textarea, .ua-note textarea { width: 100%; }
+.ua-suggest { margin: 0; overflow-wrap: anywhere; }
+.ua-note > summary { cursor: pointer; color: var(--accent); font-size: var(--text-sm); }
+.ua-note[open] > summary { margin-bottom: var(--space-2); }
+.ua-stale { margin: 0; overflow-wrap: anywhere; }
+.ua-stale p { margin: 0 0 var(--space-2); }
+.ua-stale p:last-child { margin: 0; }
+.ua-stale p:has(button) { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.ua-sealed { display: grid; gap: var(--space-2); }
+.ua-sealed p { margin: 0; overflow-wrap: anywhere; }
+.ua-given, .ua-row-a > :is(strong, span) { white-space: pre-line; }
+.ua-text { white-space: pre-wrap; }
+/* Next keeps what is filled in, so it stays in view in a long form. */
+.ua-foot { position: sticky; bottom: calc(-1 * var(--space-4)); display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); margin: 0 calc(-1 * var(--space-4)) calc(-1 * var(--space-4)); padding: var(--space-3) var(--space-4); border-top: 1px solid var(--border); background: var(--surface); }
+.ua-saved { margin-right: auto; }
+.ua-trouble, .ua-unsaved { color: var(--warn); }
+
+.ua-bar { position: fixed; z-index: 4; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; gap: var(--space-2); margin: 0; padding: var(--space-2) var(--space-4); padding-bottom: calc(var(--space-2) + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--border); background: var(--surface); }
+.ua-bar button { min-height: 2.5rem; white-space: nowrap; }
+.ua-bar .ua-dim { opacity: 0.55; }
+.ua-tally { margin: 0 var(--space-2) 0 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ua-unsaved { margin-left: var(--space-2); font-size: var(--text-sm); }
+.ua-slim { display: none; }
+.ua-has-bar { --ua-bar: 3.8rem; scroll-padding-bottom: 4.5rem; }
+.ua-has-bar body { padding-bottom: 4.5rem; }
+/* It would lie over Next. */
+body:has(.ua-panel:not([hidden])) .to-top { visibility: hidden; }
+.ua-has-bar .to-top { bottom: calc(var(--space-4) + var(--ua-bar)); z-index: 3; }
+
+/* The check before sending. */
+.ua-rows { max-height: 55dvh; overflow-y: auto; overscroll-behavior: contain; }
+.ua-group h3 { margin: var(--space-3) 0 var(--space-1); font-size: 1rem; }
+.ua-group ul { list-style: none; margin: 0; padding: 0; }
+.ua-group li { padding: var(--space-2) 0; border-top: 1px solid var(--border); }
+.ua-group p { margin: 0; overflow-wrap: anywhere; }
+.ua-row-q { color: var(--muted); font-size: var(--text-sm); }
+.ua-row-a { display: flex; gap: var(--space-3); }
+.ua-row-a .link { flex: none; align-self: start; }
+.ua-row-a > .link:first-of-type { margin-left: auto; }
+.ua-group:is(.ua-group-suggested, .ua-group-previous) { padding-left: var(--space-3); border-left: 3px dashed var(--warn); }
+
+@media (max-width: 1000px) {
+  .ua-panel { left: 0; right: 0; bottom: calc(var(--ua-bar, 0px) + var(--ua-keyboard, 0px)); width: auto; max-height: 62dvh; border-width: 1px 0 0; border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
+}
+@media (max-width: 720px) {
+  .ua-bar { justify-content: space-between; gap: var(--space-1); padding-inline: var(--space-2); }
+  .ua-bar button { min-height: 2.75rem; padding-inline: var(--space-3); }
+  .ua-wide { display: none; }
+  .ua-slim { display: inline; }
+  .ua-tally { margin: 0; }
+  .ua-unsaved { display: block; margin: 0; }
+  .ua-unsaved[hidden] { display: none; }
+}
+@media (pointer: coarse) {
+  button.ua { min-height: 2.5rem; padding-inline: 0.9em; }
+  .ua-close { width: 2.75rem; height: 2.75rem; }
+  .ua-foot button { min-height: 2.75rem; }
+}
+@media print { .ua-parts, .ua-lines, button.ua { display: none; } }
+
 /* Last, so it wins over the smaller text of controls in tables and the
    search filters: iOS zooms into a focused control whose text is under
    16px, and small targets are hard to tap. */
@@ -1155,11 +1287,14 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
 .bcard-build { margin-left: auto; display: inline-flex; gap: var(--space-1); align-items: center; font-size: 0.95rem; line-height: 1; }
 .bcard-step { font-family: var(--mono); font-size: 0.7rem; color: var(--muted); }
 .bcard-reason { margin: var(--space-1) 0 0; font-size: 0.75rem; color: var(--warn); }
-/* A request's words keep the text's colour; its mark is orange. */
+/* The words of a request and of questions keep the text's colour; their mark
+   is orange or blue-green. */
 .bcard-asks { color: var(--text); }
-/* A lit card: yellow for a flag, orange for a request, with or without one. */
+/* A lit card has the colour of its first reason: orange for a request,
+   blue-green for questions that wait, yellow for a flag alone. */
 .bcard-attention { --lit: var(--warn); border-color: var(--lit); box-shadow: 0 0 0 1px var(--lit), 0 0 14px -2px color-mix(in srgb, var(--lit) 55%, transparent); animation: bcard-glow 2.8s ease-in-out infinite; }
 .bcard-request { --lit: var(--request); }
+.bcard-questions { --lit: var(--questions); }
 @keyframes bcard-glow { 50% { box-shadow: 0 0 0 1px var(--lit), 0 0 22px 0 color-mix(in srgb, var(--lit) 75%, transparent); } }
 /* One soft pulse when a card moved, changed or came. */
 .bcard-flash { animation: bcard-flash 1.1s ease-out; }
@@ -1353,6 +1488,7 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
 .editor-panes textarea { width: 100%; min-width: 0; resize: vertical; font-family: var(--mono); font-variant-ligatures: none; line-height: 1.5; }
 .editor-preview { min-width: 0; min-height: 12rem; overflow: auto; padding: var(--space-3) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
 .editor-preview[aria-busy="true"] { opacity: 0.7; }
+.editor-preview > .editor-mistake { position: sticky; top: 0; margin-top: 0; overflow-wrap: anywhere; }
 .editor[data-view="preview"] .editor-panes textarea { display: none; }
 .editor[data-view="side"] .editor-panes { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 /* Side by side (amendment 01 D-07): the text area keeps its own height and

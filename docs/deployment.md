@@ -23,14 +23,14 @@ flowchart LR
 | Linux or macOS | A prebuilt binary from [GitHub Releases](https://github.com/joelee/joedocs-mcp/releases) (0.4.3 or later; below) |
 | Linux or macOS | `cargo install joedocs --locked` (Rust 1.99 or newer and a C compiler; installs to `~/.cargo/bin`) |
 | Linux or macOS | `cargo binstall joedocs` (with [cargo-binstall](https://github.com/cargo-bins/cargo-binstall)): downloads the release archive for Linux x86_64 and aarch64 and Apple silicon Macs into `~/.cargo/bin` instead of compiling (the metadata is in `Cargo.toml` from 0.5.7). Intel Macs and other targets have no archive and build from source. It does not check the attestation |
-| Docker | `docker run -d --name joedocs -p 127.0.0.1:8750:8750 -v joedocs-vault:/data/vault -v joedocs-state:/data/state joeworks/joedocs:0.7.9` (from 0.5.6, on Docker Hub and `ghcr.io/joelee/joedocs`; see the [Docker installation guide](docker.md)) |
+| Docker | `docker run -d --name joedocs -p 127.0.0.1:8750:8750 -v joedocs-vault:/data/vault -v joedocs-state:/data/state joeworks/joedocs:0.7.10` (from 0.5.6, on Docker Hub and `ghcr.io/joelee/joedocs`; see the [Docker installation guide](docker.md)) |
 
 JoeDocs needs `git` at run time (`sudo pacman -S git`, `sudo apt install git`, or the Xcode Command Line Tools on macOS).
 
 **Prebuilt binaries.** Each release has `joedocs-X.Y.Z-<target>.tar.gz` for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` (static, so they run on any distribution) and `aarch64-apple-darwin` (Apple silicon), with a `SHA256SUMS` file and a build-provenance attestation for each archive. When GitHub has no macOS runner free at release time, the macOS archive follows later, and the release notes say so until it is there (Homebrew and `cargo binstall joedocs` build from source on a Mac meanwhile). Check both before installing. Set `T` to your target; it needs [`gh`](https://cli.github.com) 2.68 or later:
 
 ```bash
-V=0.7.9 T=x86_64-unknown-linux-musl
+V=0.7.10 T=x86_64-unknown-linux-musl
 A="joedocs-$V-$T.tar.gz"
 D=$(mktemp -d) && cd "$D" &&
   gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS &&
@@ -189,7 +189,7 @@ claude mcp add --transport http --scope user joedocs https://docs.example.ts.net
 claude mcp get joedocs        # Connected
 ```
 
-In a session, `/mcp` should list twenty-nine JoeDocs tools. Ask *"List my JoeDocs projects"* to check the key's grants.
+In a session, `/mcp` should list thirty JoeDocs tools. Ask *"List my JoeDocs projects"* to check the key's grants.
 
 Or install the **JoeDocs plugin for Claude Code**, which adds the server. Either way the [skills](skills/README.md) come from the server (0.7.4), with nothing to install. It reads the URL from `JOEDOCS_URL` (default `http://127.0.0.1:8750/mcp`) and the key from `JOEDOCS_API_KEY`, so set both in the environment Claude Code starts from (see below for keeping the key out of files), then run `/plugin marketplace add joelee/joedocs-mcp` and `/plugin install joedocs@joedocs` in a session. Use the plugin or `claude mcp add`, not both: together they give two JoeDocs servers (see [the skills' Install section](skills/README.md#install)).
 
@@ -324,7 +324,7 @@ A name that is no user's is locked the same way, so a refusal never says whether
 
 ## 6b. Admin web interface
 
-The admin API can also serve pages for a browser under `/admin/`, each person seeing and doing what their [roles](#6a-manage-from-another-machine) allow: browse, search and read documents, edit and create those of the editable types (`documents.editable_types`, 0.7.3), revert and comment on any, answer a request for an approval (0.7.9), follow history and diffs, manage projects and keys, read the audit log, restore archives, and check, reindex or back up the store (the [reference](reference/admin-web-interface.md) lists every page). It is off until you turn it on, and needs the admin API.
+The admin API can also serve pages for a browser under `/admin/`, each person seeing and doing what their [roles](#6a-manage-from-another-machine) allow: browse, search and read documents, edit and create those of the editable types (`documents.editable_types`, 0.7.3), revert and comment on any, answer a request for an approval (0.7.9) and an agent's questions (0.7.10), follow history and diffs, manage projects and keys, read the audit log, restore archives, and check, reindex or back up the store (the [reference](reference/admin-web-interface.md) lists every page). It is off until you turn it on, and needs the admin API.
 
 1. On the server, turn both on and restart the service:
 
@@ -373,7 +373,7 @@ The admin API can also serve pages for a browser under `/admin/`, each person se
 
 ### Skills
 
-The server serves the JoeDocs skills to every connected agent (0.7.4), through `list_skills` and `get_skill`: the ones built into the binary, the same release as the server. A server admin can replace one or add their own in an override directory, `skills.dir` (see [configuration](configuration.md#keys)): each `<dir>/<name>/SKILL.md` replaces the built-in skill of that name, or adds a skill. Every agent that connects reads an override as instructions, so keep the directory like other configuration:
+The server serves the JoeDocs skills to every connected agent (0.7.4), through `list_skills` and `get_skill`: the ones built into the binary, the same release as the server. Claude Code, Codex, OpenCode and Antigravity follow them ([the route per host](skills/README.md#the-route-per-host)). A server admin can replace one or add their own in an override directory, `skills.dir` (see [configuration](configuration.md#keys)): each `<dir>/<name>/SKILL.md` replaces the built-in skill of that name, or adds a skill. Every agent that connects reads an override as instructions, so keep the directory like other configuration:
 
 - **Outside the store.** Not inside `storage.home` or `storage.state_dir`: `serve` refuses such a directory. `/etc/joedocs/skills` beside `/etc/joedocs/config.toml` is a good place.
 - **Owned by the server's admin, not the service account,** where you can: the service account needs only to read it. Users other than its owner must not be able to write it, or any folder or file in it: `chmod -R go-w <dir>`.

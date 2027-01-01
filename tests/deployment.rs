@@ -150,8 +150,8 @@ async fn the_key_can_write_its_project() {
     // with add_comment, edit_comment and list_comments (JD-137); 27 from
     // 0.7.4, with list_skills and get_skill (JD-153); 28 from 0.7.7, with
     // check_for_changes (JD-164); 29 from 0.7.9, with list_approvals
-    // (JD-173).
-    assert_eq!(tools.len(), 29);
+    // (JD-173); 30 from 0.7.10, with respond_to_answers (JD-179).
+    assert_eq!(tools.len(), 30);
     let projects = ok(&client, "list_projects", json!({})).await.unwrap();
     let project = projects["projects"]
         .as_array()

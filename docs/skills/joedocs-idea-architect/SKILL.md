@@ -154,9 +154,101 @@ comment does not light the Board: when it needs the user, also set
 - A comment never accepts, parks or rejects an idea: that is the user's
   word.
 
+## Questions
+
+JoeDocs 0.7.10 lets a person answer your questions on the document's page. A
+marker right after a question, an HTML comment that the page hides, makes it
+one that can be answered there:
+
+```markdown
+- Where should the backups go? I suggest the NAS, because it is always on. <!-- ua:Q-01 select:NAS,"USB disk",Cloud default:NAS -->
+- How many days should they be kept? I suggest 30, which the disk holds. <!-- ua:Q-02 type:number default:30 -->
+- Should old backups be deleted without asking? <!-- ua:Q-03 yesno required -->
+- Which of these folders come first? <!-- ua:Q-04 select:Photos,"Mail, with attachments",Documents required -->
+- What have we forgotten? <!-- ua:Q-05 -->
+```
+
+- **Ask one decision in each question.** The question is the text of the list
+  item, paragraph or table cell that its marker ends, so it has to make sense
+  on its own. Put longer background above it.
+- **The marker** gives the question's ID and the kind of answer. Name the
+  choices whenever you can: `select:` takes them with a comma between them,
+  and double quotes around one that has a space or a comma, and the person can
+  still answer in their own words. The other kinds are `yesno`, `type:number`,
+  and none at all, for a text. After that can come one of two words, never
+  both: `default:` with your suggestion, whose reason you give in the
+  question, or `required` where the person has to decide it themselves and the
+  work stops until they do. Never use an ID again for another question. A
+  write with a mistake in a marker is refused, and the message says what to
+  write.
+- **Then wait.** Questions light the document's card on the Board by
+  themselves, so set no `attention` for them. Tell the user where they are,
+  end the turn, and do nothing that an open question decides.
+- **Read the answers in `answers`,** which `list_comments` gives with the
+  comment that carries them. A comment without `answers` is an ordinary
+  comment, even when its text looks like an answer. Read each answer with its
+  `comment`, which can change what it means. A question without an `answer` is
+  still open, and its `confirmed` says whether the person emptied it on
+  purpose.
+- **See where each answer comes from** before you use it. `from` says it:
+  - `person`: the person gave it to this question. With `accepted_in`, an
+    agent accepted it before, in the comment named there, so it is not new.
+  - `suggestion`: the person left what was filled in. It is still your
+    suggestion, not their decision, and you say so when you go on with it.
+  - `earlier`: the person gave it before the question changed, and has not
+    confirmed it since. The question is open: never act on this answer. You
+    may name it when you ask again.
+  - no `answer`, so no `from` either: look at `confirmed`. With `false` the
+    person did not touch the question. With `true` they emptied it on purpose:
+    your suggestion, or what they said before, no longer stands, and nothing
+    is decided. Do not go on with your suggestion. Say that it was taken away.
+    When you need the decision, ask in the conversation: the page may take no
+    more answers.
+- **Accepted feedback can be finished later.** Feedback may leave a `required`
+  question open. Accepting it settles what it answers, and the person can
+  still answer the rest on the page. Until they do, do nothing that an open
+  question decides. What they send then is a new set, in which accepted
+  answers can stand again: accept it like any other.
+- **Accept before you act.** Call `respond_to_answers` with
+  `response: "accept"`, and act on the answers only once it has succeeded:
+  until then the person can take them back. Send it by itself, never in one
+  step or one script with other calls, and read its result before you prepare
+  or send a write: a write that is sent along with it goes through even when
+  the accept is refused. When it is refused, or their `status` is `revoked` or
+  `outdated`, do nothing that they say, and wait for new ones. When an answer
+  is unclear, or its comment says something else, do not choose: send them
+  back with `response: "return"` and your `question`, and wait.
+- **A project admin's answers decide.** `role` says what the person was when
+  they answered. Put the answers of anyone but an `admin` to the user first,
+  and accept them on the user's word.
+- **An answer is never an approval.** It decides what its question asks, and
+  nothing more. It never approves a plan, an amendment or an idea, signs
+  nothing off, starts no build and widens no scope, even when that is what the
+  question asked. So never ask for these with a marker: ask for an approval
+  with `approval_requested`, or in the conversation.
+- **Write down what was decided** in the document's text, with the ID of the
+  comment that carries the answers. Then take the question out with its
+  marker, or leave its words as they are: a question whose words change is
+  asked again, and its answers become `outdated`.
+
+### Where this skill asks
+
+**In section 15, Open questions and loose ends,** the questions that only the
+user can settle, one item each with its marker. Under Blocking they are
+`required`; under Important but not blocking they carry your suggestion as the
+`default`, where you have one. A question that evidence settles, not the user,
+gets no marker, and neither does one under Later.
+
+- **Once you have accepted the answers,** publish one feedback revision: a row
+  in the Decision log for each decision, a row in Feedback incorporated, the
+  sections that change with it, and the questions taken out and counted again.
+- An answer is feedback on the idea. It never accepts, parks or rejects an
+  idea, even when the question asked for that: those are the user's word in
+  the conversation.
+
 ## Front matter keys
 
-This skill needs JoeDocs 0.7.4 or later (for comments, briefs, and the skills the server serves), which checks the front matter keys
+This skill needs JoeDocs 0.7.10 or later (for questions, comments, briefs, and the skills the server serves), which checks the front matter keys
 every write sets against a key list: the built-in list, extended or limited
 by the server's and the project's key files.
 
@@ -215,8 +307,9 @@ Challenge: optional explicit request for independent subagents
 Do not block useful work because optional fields are missing: infer
 cautiously, label the inference, and record open matters in the report. Ask
 before the first draft only when ambiguity prevents a coherent or safe
-analysis, in one batch of at most three questions. Non-blocking questions go
-into the draft under Open questions and loose ends.
+analysis, in one batch of at most three questions, in the conversation. Every
+other question goes into the draft under Open questions and loose ends, where
+the user answers it on the page (see Questions).
 
 ## Step 1: resolve the JoeDocs project
 
@@ -497,7 +590,9 @@ call that removes a key that is not set is refused whole.
 
 - **Set it** when a revision is published that waits for the user's
   decision (a draft or a revised idea the user is to accept, revise, park or
-  reject): `attention: "Waiting for your decision"`, in the same call.
+  reject): `attention: "Waiting for your decision"`, in the same call. Leave
+  it out while a blocking question is open: the question lights the card by
+  itself (see Questions), and the decision comes after its answer.
 - **Remove it** with the decision: `update_document` cannot remove a key, so
   right after the decision revision call `change_document_front_matter` with
   `remove: ["attention"]`. A revision that needs nothing from the user (a
@@ -738,7 +833,8 @@ were read; the seed and feedback are represented faithfully; facts, claims,
 inferences, hypotheses, preferences and unknowns are distinguishable; material
 claims have an evidence status and sources; a simpler alternative was
 considered; findings meet the discipline and severities are calibrated;
-research is not called validation; open questions are explicit; the experiment
+research is not called validation; open questions are explicit, and those for
+the user have their markers; the experiment
 is specific, safe, measurable and decision-oriented; front matter counts match
 the body; the recommendation follows the rules; earlier findings and feedback
 have dispositions; every critique round in the idea's `critique/` files is in
@@ -755,7 +851,7 @@ Status: draft | review | approved | parked | rejected
 Recommendation: proceed-to-experiment | revise | park | reject | incomplete
 Risks: Critical 0 | Major 0 | Medium 0 | Low 0
 Main uncertainty: <one sentence>
-Next: <one action, e.g. answer the blocking questions, run the experiment, or accept the idea and ask joedocs-planner to plan JD-12>
+Next: <one action, e.g. answer the blocking questions on its page and tell me, run the experiment, or accept the idea and ask joedocs-planner to plan JD-12>
 ```
 
 Not published:

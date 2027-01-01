@@ -72,6 +72,11 @@
 //! | `POST /admin/documents/{id}/approvals/feedback` | `admin:approvals.feedback` |
 //! | `GET /admin/documents/{id}/approvals/{n}/withdraw` | `admin:web.withdraw_page` |
 //! | `POST /admin/documents/{id}/approvals/{n}/withdraw` | `admin:approvals.withdraw` |
+//! | `GET /admin/documents/{id}/answers` | `admin:web.answers`, only when refused |
+//! | `POST /admin/documents/{id}/answers` | `admin:answers.save`, only when refused |
+//! | `POST /admin/documents/{id}/answers/submit` | `admin:answers.submit` |
+//! | `POST /admin/documents/{id}/answers/feedback` | `admin:answers.feedback` |
+//! | `POST /admin/documents/{id}/answers/{n}/revoke` | `admin:answers.revoke` |
 //! | `POST /admin/preview` | `admin:web.preview`, only when refused |
 //! | `GET /admin/documents/new` | `admin:web.new_page` |
 //! | `POST /admin/documents` | `admin:documents.create` |
@@ -494,6 +499,8 @@ pub(crate) enum Route {
     AttentionResolve(String),
     /// `/admin/documents/{id}/approvals` and the routes under it (JD-173).
     Approvals(String, ApprovalsRoute),
+    /// `/admin/documents/{id}/answers` and the routes under it (JD-179).
+    Answers(String, AnswersRoute),
     FileMove(String),
     FileRestore(String),
     Maintenance,
@@ -579,6 +586,35 @@ impl ApprovalsRoute {
     }
 }
 
+/// A route under `/admin/documents/{id}/answers` (JD-179). Each needs a
+/// signed-in person who may comment on the document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AnswersRoute {
+    /// `GET`: the person's form, for the page's script.
+    Form,
+    /// `POST`: keeps answers that are not sent yet.
+    Save,
+    /// `POST .../submit`: sends them as answered.
+    Submit,
+    /// `POST .../feedback`: sends them with needed ones left open.
+    Feedback,
+    /// `POST .../{n}/revoke`: takes back those of comment `n`.
+    Revoke(u64),
+}
+
+impl AnswersRoute {
+    /// The audit log's tool name.
+    const fn operation(self) -> &'static str {
+        match self {
+            Self::Form => "admin:web.answers",
+            Self::Save => "admin:answers.save",
+            Self::Submit => "admin:answers.submit",
+            Self::Feedback => "admin:answers.feedback",
+            Self::Revoke(_) => "admin:answers.revoke",
+        }
+    }
+}
+
 impl Route {
     fn of(method: &Method, path: &str) -> Self {
         let get = *method == Method::GET || *method == Method::HEAD;
@@ -629,6 +665,9 @@ impl Route {
             }
             (_, ["documents", id, "approvals", rest @ ..]) if !id.is_empty() => {
                 Self::approval(get, post, percent_decode(id), rest)
+            }
+            (_, ["documents", id, "answers", rest @ ..]) if !id.is_empty() => {
+                Self::answer(get, post, percent_decode(id), rest)
             }
             (_, ["documents", id, page]) if get && !id.is_empty() => {
                 Self::document_page(page, percent_decode(id))
@@ -805,7 +844,27 @@ impl Route {
         Self::Approvals(id, route)
     }
 
+    /// A route under `/admin/documents/{id}/answers` (JD-179).
+    fn answer(get: bool, post: bool, id: String, rest: &[&str]) -> Self {
+        let route = match rest {
+            [] if get => AnswersRoute::Form,
+            [] if post => AnswersRoute::Save,
+            ["submit"] if post => AnswersRoute::Submit,
+            ["feedback"] if post => AnswersRoute::Feedback,
+            [n, "revoke"] if post => match n.parse::<u64>() {
+                Ok(n) if n > 0 => AnswersRoute::Revoke(n),
+                _ => return Self::Unknown,
+            },
+            _ => return Self::Unknown,
+        };
+        Self::Answers(id, route)
+    }
+
     /// What the route needs of the person (D-01).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "every route is named once, so that none is forgotten"
+    )]
     fn need(&self) -> Need {
         use Capability::{Account, Comment, ManageProject, ManageServer, Read, Write};
         match self {
@@ -868,7 +927,8 @@ impl Route {
             | Self::Comments(_)
             | Self::Star(_) => Need::OnDocument(Read),
             Self::Approvals(_, route) => Need::OnDocument(route.need()),
-            Self::CommentNew(_)
+            Self::Answers(..)
+            | Self::CommentNew(_)
             | Self::CommentEditPage(..)
             | Self::CommentAdd(_)
             | Self::CommentEdit(..) => Need::OnDocument(Comment),
@@ -941,6 +1001,7 @@ impl Route {
             | Self::AttentionPage(id)
             | Self::AttentionResolve(id)
             | Self::Approvals(id, _)
+            | Self::Answers(id, _)
             | Self::FileMove(id)
             | Self::FileRestore(id) => Some(id),
             _ => None,
@@ -949,10 +1010,12 @@ impl Route {
 
     /// The document the route's audit row names: the one whose attention
     /// flag is resolved, by a comment and a revision (JD-159 STEP-08), or
-    /// whose approval is given, refused or withdrawn (JD-173).
+    /// whose approval is given, refused or withdrawn (JD-173), or whose
+    /// questions are answered (JD-179).
     fn audited_document(&self) -> Option<String> {
         match self {
             Self::AttentionResolve(id)
+            | Self::Answers(id, _)
             | Self::Approvals(
                 id,
                 ApprovalsRoute::Approve | ApprovalsRoute::Feedback | ApprovalsRoute::Withdraw(_),
@@ -1098,6 +1161,7 @@ impl Route {
             Self::AttentionPage(_) => "admin:web.resolve_attention_page",
             Self::AttentionResolve(_) => "admin:documents.resolve_attention",
             Self::Approvals(_, route) => route.operation(),
+            Self::Answers(_, route) => route.operation(),
             Self::FileMove(_) => "admin:document.move_file",
             Self::FileRestore(_) => "admin:document.restore_file",
             Self::Maintenance => "admin:web.maintenance_page",
@@ -1121,6 +1185,21 @@ impl Route {
                 | Self::Upload
                 | Self::FileUpload(_)
                 | Self::ProjectFileWrite(_)
+                | Self::Answers(_, AnswersRoute::Save)
+        )
+    }
+
+    /// Whether a page's script asked, so that a refusal is JSON too.
+    const fn answers_a_script(&self) -> bool {
+        matches!(
+            self,
+            Self::Answers(
+                _,
+                AnswersRoute::Form
+                    | AnswersRoute::Save
+                    | AnswersRoute::Submit
+                    | AnswersRoute::Feedback
+            )
         )
     }
 
@@ -1146,6 +1225,7 @@ impl Route {
                 | Self::BoardStream
                 | Self::DocumentStream(_)
                 | Self::Diagram(_)
+                | Self::Answers(..)
                 | Self::Unknown
         )
     }
@@ -1153,7 +1233,8 @@ impl Route {
     /// Whether only a refused request is audited: a star, a pin, and a user's
     /// own project sets, are private to the user, and every admin reads
     /// the audit log (JD-84 D-04; JD-100 D-14); a suggestion is asked for
-    /// at every keystroke (JD-112 D-06).
+    /// at every keystroke (JD-112 D-06); answers are their author's alone
+    /// until they are sent (JD-179 REQ-04).
     fn audited_only_when_refused(&self) -> bool {
         matches!(
             self,
@@ -1168,6 +1249,7 @@ impl Route {
                 | Self::SetCreate
                 | Self::SetUpdate(_)
                 | Self::SetDelete(_)
+                | Self::Answers(_, AnswersRoute::Form | AnswersRoute::Save)
         )
     }
 
@@ -1479,6 +1561,16 @@ impl WebError {
         self
     }
 
+    /// The reply to a page's script: the refusal as the admin API writes
+    /// one, or the page it has of its own, such as the way to sign in.
+    fn into_json(self) -> Response {
+        if let Some(page) = self.page {
+            return *page;
+        }
+        let error = serde_json::json!({"code": self.code, "message": self.message});
+        (self.status, axum::Json(serde_json::json!({"error": error}))).into_response()
+    }
+
     /// The reply: the handler's own page, or the error page as the
     /// session's look, else `look`, says.
     pub(crate) fn into_response(self, look: &assets::Look) -> Response {
@@ -1664,7 +1756,13 @@ async fn run(
                 (target.as_deref(), route.audited_document().as_deref()),
             );
         }
-        result.unwrap_or_else(|refused| refused.into_response(&look))
+        result.unwrap_or_else(|refused| {
+            if route.answers_a_script() {
+                refused.into_json()
+            } else {
+                refused.into_response(&look)
+            }
+        })
     });
     let response = match task.await {
         Ok(response) => response,

@@ -16,12 +16,26 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 
+#[path = "web/answer_cards.rs"]
+mod answer_cards;
+#[path = "web/answering.rs"]
+mod answering;
+#[path = "web/answers.rs"]
+mod answers;
 #[path = "web/approvals.rs"]
 mod approvals;
 #[path = "common/codes.rs"]
 mod codes;
+#[path = "web/lights.rs"]
+mod lights;
+#[path = "common/mistakes.rs"]
+mod mistakes;
+#[path = "common/old_text.rs"]
+mod old_text;
 #[path = "web/on_this_page.rs"]
 mod on_this_page;
+#[path = "web/questions.rs"]
+mod questions;
 
 type TestResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -4554,6 +4568,22 @@ async fn restore_file_brings_back_a_file_as_at_a_revision() -> TestResult<()> {
         "each row offers Restore: {}",
         history.body
     );
+    // The file was renamed since: the dialog says that it is renamed back
+    // (JD-179 D-23), and a revision with today's name does not.
+    let dialog = |body: &str, revision: u64| {
+        let from = format!("<dialog id=\"restore-{revision}\"");
+        let rest = body.split_once(&from).map_or("", |(_, rest)| rest);
+        rest.split("</dialog>")
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let named = "This file is now called items/first. It gets its old name back: items/one.";
+    assert!(
+        dialog(&history.body, 2).contains(named),
+        "{}",
+        dialog(&history.body, 2)
+    );
     let restored = server
         .post_form(
             "/admin/documents/JD-3/restore-file",
@@ -4563,6 +4593,20 @@ async fn restore_file_brings_back_a_file_as_at_a_revision() -> TestResult<()> {
         )
         .await?;
     assert_eq!(restored.status, 303, "{}", restored.body);
+    let history = server
+        .get(
+            "/admin/documents/JD-3/history?file=items%2Fone",
+            Some(&cookie),
+        )
+        .await?;
+    let (then, before) = (dialog(&history.body, 2), dialog(&history.body, 4));
+    assert!(then.contains("as at revision 2?"), "{then}");
+    assert!(!then.contains("This file is now called"), "{then}");
+    assert!(
+        before
+            .contains("This file is now called items/one. It gets its old name back: items/first."),
+        "{before}"
+    );
     let location = restored.header("location").ok_or("no location")?.to_owned();
     assert_eq!(
         location,
@@ -11737,8 +11781,9 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
     }
     // JD-137 added the Remove and Restore dialogs of a comment; JD-141 the
     // editor's quick-link picker and Revert, and its amendment 01 the
-    // Markdown help; JD-159's amendment 01 Upload.
-    assert_eq!(dialogs, 31, "every dialog is checked");
+    // Markdown help; JD-159's amendment 01 Upload; JD-179 the check before
+    // sending answers, and Revoke.
+    assert_eq!(dialogs, 34, "every dialog is checked");
     Ok(())
 }
 
@@ -21839,6 +21884,37 @@ const ROLE_ACTIONS: &[RoleAction] = &[
         "/admin/documents/JD-3/comments",
         &[("content", "Hi.")],
         303,
+    ),
+    (2, "GET", "/admin/documents/JD-3/answers", &[], 200),
+    (
+        2,
+        "POST",
+        "/admin/documents/JD-3/answers",
+        &[("revision", "1"), ("base", "0"), ("answers", "[]")],
+        200,
+    ),
+    // Allowed, and refused as JD-3 asks nothing and comment 1 answers
+    // nothing.
+    (
+        2,
+        "POST",
+        "/admin/documents/JD-3/answers/submit",
+        &[("revision", "1"), ("state", "x")],
+        409,
+    ),
+    (
+        2,
+        "POST",
+        "/admin/documents/JD-3/answers/feedback",
+        &[("revision", "1"), ("state", "x")],
+        409,
+    ),
+    (
+        2,
+        "POST",
+        "/admin/documents/JD-3/answers/1/revoke",
+        &[],
+        400,
     ),
     (3, "GET", "/admin/documents/new", &[], 200),
     (3, "GET", "/admin/documents/JD-2/edit", &[], 200),

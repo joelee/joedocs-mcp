@@ -13,9 +13,11 @@ use std::collections::BTreeMap;
 use askama::Template;
 use axum::http::StatusCode;
 use axum::response::Response;
+use jiff::Timestamp;
 
 use super::super::assets::{self, Urls};
 use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
+use super::answer_cards::{Card, Why, cards};
 use super::document::{StoreResolver, href, refused, render_body, with_pele_policy};
 use super::editing::Editor;
 use super::{Chrome, Section, actor, link, refused_with_link};
@@ -83,11 +85,54 @@ pub(crate) struct Shown {
     /// The request for approval it answered with feedback, and the file
     /// that asked when it is not the main one (JD-173 REQ-03).
     pub(crate) answered: Option<(String, Option<String>)>,
-    /// The body rendered as documents are; empty for a removed comment.
+    /// The body rendered as documents are; empty for a removed comment, and
+    /// for one that holds answers, which its card shows.
     pub(crate) html: String,
     pub(crate) removed: Option<Removed>,
     /// Whether the signed-in user wrote it, and so may edit it.
     pub(crate) mine: bool,
+    /// Where the answers it holds stand (JD-179 REQ-08), when it does.
+    pub(crate) card: Option<Card>,
+}
+
+impl Shown {
+    /// When the answers it holds were accepted, while they are at the top.
+    fn pinned(&self) -> Option<Timestamp> {
+        self.card.as_ref()?.pinned
+    }
+
+    fn is_pinned(&self) -> bool {
+        self.pinned().is_some()
+    }
+
+    /// Whether it holds answers of the signed-in user.
+    fn is_own_set(&self) -> bool {
+        self.mine && self.card.is_some()
+    }
+
+    /// Whether the signed-in user can revoke the answers it holds.
+    fn revocable(&self, writes: bool) -> bool {
+        writes && self.mine && self.card.as_ref().is_some_and(|card| card.revocable)
+    }
+
+    /// Whether revoked answers can be corrected: not once their file is gone.
+    fn can_amend(&self) -> bool {
+        self.card.as_ref().is_some_and(|card| card.gone.is_none())
+    }
+
+    fn revoke_label(&self) -> &'static str {
+        if self.can_amend() {
+            "Revoke and amend"
+        } else {
+            "Revoke"
+        }
+    }
+
+    /// Whether an admin may remove it: always, but for answers that say
+    /// something still (D-12).
+    fn removable(&self) -> bool {
+        self.card.as_ref().is_none_or(|card| card.removable)
+    }
 }
 
 #[derive(Template)]
@@ -120,6 +165,16 @@ struct CommentsPage<'a> {
     needs_pele: bool,
     /// highlight.js's address when a comment has code for it.
     highlight: Option<&'static str>,
+}
+
+impl CommentsPage<'_> {
+    /// The accepted answers, which stand above the other comments, the last
+    /// one accepted first.
+    fn pins(&self) -> Vec<&Shown> {
+        let mut pins: Vec<&Shown> = self.comments.iter().filter(|c| c.is_pinned()).collect();
+        pins.sort_by_key(|comment| std::cmp::Reverse((comment.pinned(), comment.number)));
+        pins
+    }
 }
 
 /// Every comment of live document `id`, oldest first.
@@ -167,12 +222,17 @@ pub(crate) fn list(
     let mut needs_pele = false;
     let mut highlight = None;
     let resolver = StoreResolver::of(store, &document, &session.view);
+    let mut cards = cards(store, &document.id, &names, &|markdown| {
+        render_body(store, state, markdown, &resolver).html
+    })?;
     let comments = page
         .comments
         .into_iter()
         .map(|comment| {
             let row = &comment.row;
+            let card = cards.remove(&row.number);
             let (html, gone) = match &comment.content {
+                Some(_) if card.is_some() => (String::new(), None),
                 Some(text) => {
                     let rendered = render_body(store, state, text, &resolver);
                     needs_pele |= rendered.needs_pele;
@@ -190,14 +250,7 @@ pub(crate) fn list(
                 client: row.client.clone(),
                 created: row.created_at.clone(),
                 edited: row.edited_at.clone().zip(row.edited_by.clone()),
-                reply: row
-                    .reply_to
-                    .zip(comment.reply_to.clone())
-                    .map(|(number, id)| ReplyLink {
-                        id,
-                        number,
-                        removed: removed.contains(&number),
-                    }),
+                reply: reply_link(row.reply_to, comment.reply_to.clone(), &removed),
                 resolved: comment.resolved_attention,
                 answered: comment
                     .answered_request
@@ -205,6 +258,7 @@ pub(crate) fn list(
                 html,
                 removed: gone,
                 mine: gone_or_mine(row, user),
+                card,
                 id: comment.id,
             }
         })
@@ -230,10 +284,7 @@ pub(crate) fn list(
         history_href: format!("/admin/documents/{}/history", document.id),
         comments,
         notice: notice(request, &document.id),
-        notice_kind: match request.query("done") {
-            Some("attention-kept" | "feedback-kept") => "warn",
-            _ => "ok",
-        },
+        notice_kind: notice_kind(request),
         writes,
         new_href: (writes && document.multifile).then(|| format!("{}/new", tab_href(&document.id))),
         manages: session
@@ -248,6 +299,15 @@ pub(crate) fn list(
         with_pele_policy(response, state)
     } else {
         response
+    })
+}
+
+/// The link to comment `number`, named `id`, that a comment replies to.
+fn reply_link(number: Option<u64>, id: Option<String>, removed: &[u64]) -> Option<ReplyLink> {
+    number.zip(id).map(|(number, id)| ReplyLink {
+        id,
+        number,
+        removed: removed.contains(&number),
     })
 }
 
@@ -339,6 +399,7 @@ fn notice(request: &WebRequest, id: &str) -> Option<String> {
         "edited" => "edited",
         "removed" => "removed",
         "restored" => "restored",
+        "revoked" => "revoked",
         "resolved" => {
             return Some(format!("Attention resolved with comment {id}-{number}."));
         }
@@ -360,6 +421,14 @@ fn notice(request: &WebRequest, id: &str) -> Option<String> {
         _ => return None,
     };
     Some(format!("Comment {id}-{number} {done}."))
+}
+
+/// The notice's class.
+fn notice_kind(request: &WebRequest) -> &'static str {
+    match request.query("done") {
+        Some("attention-kept" | "feedback-kept") => "warn",
+        _ => "ok",
+    }
 }
 
 /// The comment page, to add a comment or a reply, or to edit one.
@@ -680,6 +749,7 @@ pub(crate) fn shown_at(id: &str, done: &str, number: u64, sent: Option<&str>) ->
 /// The edit page's parts for comment `row` of `document`, refusing a
 /// removed comment and anyone but its author.
 fn edit_parts(
+    store: &Store,
     session: &Session,
     document: &DocumentInfo,
     row: &CommentRow,
@@ -689,13 +759,15 @@ fn edit_parts(
             format!("{}-{}", document.id, row.number),
         )));
     }
-    author_parts(session, document, row)
+    author_parts(store, session, document, row)
 }
 
 /// The edit page's parts for comment `row` of `document`, refusing anyone
 /// but its author; a removed comment's author still gets them, so a
-/// refused edit keeps its draft (JD-137 AMD01-REQ-03).
+/// refused edit keeps its draft (JD-137 AMD01-REQ-03). A comment that holds
+/// answers has no edit page (JD-179 D-12).
 fn author_parts(
+    store: &Store,
     session: &Session,
     document: &DocumentInfo,
     row: &CommentRow,
@@ -707,6 +779,9 @@ fn author_parts(
             "only its author can edit comment {id}"
         ))));
     }
+    store
+        .check_no_answers(&id, row)
+        .map_err(|e| refused_with_link(&e, &tab_href(&document.id), "Back to the comments"))?;
     Ok(FormParts {
         heading: format!("Edit comment {id}"),
         action: format!("{}/{}", tab_href(&document.id), row.number),
@@ -731,7 +806,7 @@ pub(crate) fn edit_page(
         .ok_or_else(super::users::user_required)?;
     let document = store.document_info(id).map_err(|e| refused(&e))?;
     let row = comment_row(store, &document, number)?;
-    let parts = edit_parts(session, &document, &row)?;
+    let parts = edit_parts(store, session, &document, &row)?;
     let text = listed(store, &document, number)?
         .and_then(|comment| comment.content)
         .unwrap_or_default();
@@ -766,7 +841,7 @@ pub(crate) fn edit(
     let row = comment_row(store, &document, number)?;
     // Anyone but the author gets the bare refusal; the author's refusals
     // below show the edit page again with the draft.
-    let mut parts = author_parts(session, &document, &row)?;
+    let mut parts = author_parts(store, session, &document, &row)?;
     let shown = request.form("shown").unwrap_or("");
     let edited = if row.removed_at.is_none() && crate::auth::hex(&row.content_sha256) != shown {
         Err(WebError::new(

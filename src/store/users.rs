@@ -288,6 +288,8 @@ impl Store {
         db::throttle_clear(&tx, &row.id)?;
         // Their stars and other marks go with them (JD-84 REQ-11).
         db::clear_marks_of(&tx, &row.id)?;
+        // So do the answers they have not sent (JD-179 D-13).
+        db::clear_unsent_of_user(&tx, &row.id)?;
         // And their web interface settings (JD-100 REQ-01).
         db::clear_web_ui_config(&tx, &row.id)?;
         let row = db::find_user_by_id(&tx, &row.id)?

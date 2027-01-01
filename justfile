@@ -58,7 +58,18 @@ test:
 # Not part of `just ci`: CI runs it in its own `browser` job.
 # The page scripts in headless Chrome and Firefox (needs chromedriver, geckodriver and both browsers)
 test-browser:
-    cargo nextest run --locked --test browser --run-ignored only
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # One temporary folder for the whole run, removed at the end whatever the
+    # result: a test that is killed cannot remove its own. Its path stays
+    # short, because a browser's socket in it may have only 104 characters on
+    # macOS. Failing tests' screenshots go to target/browser-screenshots.
+    base="${TMPDIR:-/tmp}"
+    [ "${#base}" -le 20 ] || base=/tmp
+    run=$(mktemp -d "${base%/}/jdb.XXXXXX")
+    remove() { rm -rf -- "$run" 2>/dev/null || { sleep 2; rm -rf -- "$run"; }; }
+    trap 'remove || echo "test-browser: could not remove $run" >&2' EXIT
+    TMPDIR="$run" cargo nextest run --locked --test browser --run-ignored only
 
 # Run tests under coverage; fails below 80% line coverage
 coverage:
@@ -168,7 +179,7 @@ docker-test port="18750":
     JOEDOCS_TEST_PHASE=after-restart cargo nextest run --locked --test deployment --run-ignored only
 
 # The image's first run without Compose, for the source build and the `release` target from a GitHub release archive (arg: that release's version), then remove what it made
-docker-first-run-test release="0.7.8":
+docker-first-run-test release="0.7.9":
     scripts/docker-first-run-test.sh {{release}}
 
 # Release vX.Y.Z from a merged main: check, ask for the version typed back once, wait for CI on main (re-running jobs no runner picked up), sign and push the tag, watch the Release run, and approve its two deployments on that answer (args: --dry-run checks and prints the commands, changing nothing). Run it in your own terminal

@@ -164,6 +164,7 @@ pub(crate) fn classify(error: &store::Error) -> (StatusCode, &'static str) {
         E::Conflict { .. }
         | E::AttentionChanged { .. }
         | E::RequestChanged { .. }
+        | E::AnswersConflict { .. }
         | E::FileConflict { .. }
         | E::ProjectConflict { .. }
         | E::KeyFileConflict { .. } => (StatusCode::CONFLICT, "conflict"),

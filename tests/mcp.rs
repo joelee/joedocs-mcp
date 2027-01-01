@@ -6,11 +6,19 @@
 use std::path::Path;
 use std::sync::Arc;
 
+#[path = "mcp/answers.rs"]
+mod answers;
 #[path = "mcp/approvals.rs"]
 mod approvals;
 mod common;
 #[path = "mcp/events.rs"]
 mod events;
+#[path = "common/mistakes.rs"]
+mod mistakes;
+#[path = "common/old_text.rs"]
+mod old_text;
+#[path = "mcp/questions.rs"]
+mod questions;
 
 use joedocs::Config;
 use joedocs::auth::CountingRandom;
@@ -184,6 +192,7 @@ async fn tools_are_listed_with_schemas_and_hints() {
             "new_document",
             "new_document_file",
             "rename_document",
+            "respond_to_answers",
             "restore_document_version",
             "search_documents",
             "update_document",
@@ -191,7 +200,7 @@ async fn tools_are_listed_with_schemas_and_hints() {
             "write_document_files",
         ]
     );
-    assert_eq!(names.len(), 29);
+    assert_eq!(names.len(), 30);
     assert!(
         names
             .iter()
@@ -4367,19 +4376,14 @@ async fn check_for_changes_says_what_changed_and_no_text() {
     let viewer = server.client(&server.reader).await.unwrap();
     new_plan(&writer, "Plan TITLE-TEXT").await.unwrap();
 
-    let start = ok(
-        &viewer,
-        "check_for_changes",
-        json!({"documents": [{"document_id": "JD-1"}]}),
-    )
-    .await
-    .unwrap();
+    let first = json!({"documents": [{"document_id": "JD-1"}]});
+    let start = ok(&viewer, "check_for_changes", first).await.unwrap();
     assert_eq!(
         start,
         json!({
             "changes": [],
             "documents": [{"document_id": "JD-1", "revision": 1, "last_comment": 0,
-                           "last_approval": 0}],
+                           "last_approval": 0, "last_answers": 0}],
         })
     );
     assert_eq!(check_again(&viewer, &start).await.unwrap(), start);
@@ -4451,8 +4455,9 @@ async fn check_for_changes_says_what_changed_and_no_text() {
             ],
             "documents": [
                 {"document_id": "JD-1", "revision": 3, "last_comment": 2, "last_approval": 0,
+                 "last_answers": 0,
                  "reviews": [{"document_id": "JD-2", "revision": 1, "last_comment": 0,
-                              "last_approval": 0}]},
+                              "last_approval": 0, "last_answers": 0}]},
             ],
         })
     );

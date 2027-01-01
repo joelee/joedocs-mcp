@@ -2075,6 +2075,95 @@ fn a_revision_from_before_an_archive_is_restored() {
     assert_rebuilds_identically(dir.path(), &mut store).unwrap();
 }
 
+/// JD-179 D-23: a file that was archived, came back and has another name now
+/// is found by its history, so a restore takes it back to its old name, with
+/// no second file.
+#[test]
+fn a_restore_takes_a_renamed_file_back_after_an_archive() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    roadmap_with_files(&mut store).unwrap();
+    let names = |store: &Store| -> Vec<String> {
+        let files = store.list_files("JD-1", None).unwrap();
+        files.into_iter().map(|file| file.file).collect()
+    };
+    let rename = |store: &mut Store, from: &str, to: &str| {
+        store
+            .rename_file(&actor(), "JD-1", from, to, None)
+            .unwrap()
+            .revision
+    };
+    store
+        .archive_file(&actor(), "JD-1", "notes", None, None)
+        .unwrap();
+    store.restore_file(&actor(), "JD-1", "notes", 3).unwrap();
+    let renamed = rename(&mut store, "notes", "later");
+    store
+        .append_file(&actor(), "JD-1", "later", "more\n", None, None)
+        .unwrap();
+
+    let back = store.restore_file(&actor(), "JD-1", "notes", 3).unwrap();
+    assert_eq!(back.file.as_deref(), Some("notes"));
+    assert_eq!(names(&store), ["Roadmap", "backlog/item-1", "notes"]);
+    assert!(read(dir.path(), "joedocs/plans/Roadmap/notes.md").ends_with("---\nnotes\n"));
+    assert_eq!(read(dir.path(), "joedocs/plans/Roadmap/later.md"), "");
+    // It is one file all along, whichever name it had.
+    let history = store.history_file("JD-1", "notes", 1, 50).unwrap();
+    let seen: Vec<_> = history
+        .revisions
+        .iter()
+        .map(|r| (r.revision, r.file.as_deref().unwrap_or("")))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (back.revision, "notes"),
+            (renamed + 1, "later"),
+            (renamed, "later"),
+            (5, "notes"),
+            (4, "notes"),
+            (3, "notes"),
+        ]
+    );
+
+    // The whole document, taken back to a revision, brings it back under
+    // the name it had then: from there too it is that file.
+    let renamed = rename(&mut store, "notes", "moved");
+    store
+        .restore_version(&actor(), "JD-1", 3, None, None)
+        .unwrap();
+    assert_eq!(names(&store), ["Roadmap", "backlog/item-1", "notes"]);
+    let back = store
+        .restore_file(&actor(), "JD-1", "moved", renamed)
+        .unwrap();
+    assert_eq!(back.file.as_deref(), Some("moved"));
+    assert_eq!(names(&store), ["Roadmap", "backlog/item-1", "moved"]);
+
+    // Another file at the old name keeps it, and nothing is written.
+    store
+        .create_file(&actor(), &new_file("notes", "another\n", None))
+        .unwrap();
+    let (tree, before) = (vault_tree(dir.path()), snapshot(dir.path()).unwrap());
+    let taken = store
+        .restore_file(&actor(), "JD-1", "notes", 3)
+        .unwrap_err();
+    assert!(matches!(taken, Error::AlreadyExists(_)), "{taken:?}");
+    assert_eq!(vault_tree(dir.path()), tree);
+    assert_eq!(snapshot(dir.path()).unwrap(), before);
+
+    // One that is not in the document any more is added again.
+    for name in ["notes", "moved"] {
+        store
+            .archive_file(&actor(), "JD-1", name, None, None)
+            .unwrap();
+    }
+    let again = store.restore_file(&actor(), "JD-1", "notes", 3).unwrap();
+    assert_eq!(again.file.as_deref(), Some("notes"));
+    assert_eq!(names(&store), ["Roadmap", "backlog/item-1", "notes"]);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
+    assert_rebuilds_identically(dir.path(), &mut store).unwrap();
+}
+
 /// JD-174 R2-MED-02, the other half: a file made at the path since is never
 /// written over, whichever file the revision is of.
 #[test]

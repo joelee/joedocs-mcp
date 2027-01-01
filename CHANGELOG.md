@@ -4,9 +4,29 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.10] - 2027-01-01
+
+Answer an agent's questions where it asks them. An agent puts its questions in the document they are about, and you answer them on its page, one at a time in a panel beside the text, on a computer or a phone. Your answers are saved as you give them, and the agent gets them as data, not as prose to interpret. The index is not rebuilt, but the database moves to version 20, so going back to 0.7.9 needs the backup: see [0.7.9 to 0.7.10](docs/upgrading.md#079-to-0710).
+
+### Added
+
+- **Questions in a document** (JD-179): an agent marks a question with an HTML comment after it, such as `<!-- ua:D-01 select:Red,Green default:Red -->`, which JoeDocs, Obsidian and GitHub hide. A write that adds a mistake in a marker is refused, over MCP, in the web editor and by an upload, with the line, what is wrong and a correct example; the editor's preview says it before you save. See [Questions](docs/reference/documents.md#questions).
+- **Answer an agent's questions on the page** (JD-179): each question in a document has an Answer button behind it, which opens a panel beside the text with its choices or a field, and a comment if you want one. Your answers are saved as you give them and are there in every browser you sign in with; nobody else sees them before you send them. Submit answers shows a check first, then posts them as one comment, or as feedback while some are still open. Amend answers takes them back until an agent accepts them. When an agent accepts feedback that left a needed question open, you can answer the rest later, and the accepted answers stay as they are. When a question changes, the page says "Look again", with your old answer filled in. Everyone who may comment can answer. See [Answering questions](docs/reference/admin-web-interface.md).
+- **The Board lights up while questions wait for you** (JD-179), in a blue-green of its own, and says how many: "4 questions for you". It goes out when the answers are sent, and comes back when a question changes, the answers are revoked or an agent asks about them. The Overview, the card's preview and the link map say the same. No agent has to set a flag for it. A card with several reasons says them all: a request for an approval first, then questions, then the flag, which stood first before.
+- **Accepted answers stand at the top of the Comments tab** (JD-179), the last one accepted first, in a part you can fold, and go back to their place when a question changes. Each comment that holds answers says where they stand: Submitted, Feedback, Returned with the agent's question, Accepted, Outdated or Revoked. It shows them as they were typed, each with a link to its question. Answers that were sent are not edited. The sender revokes them and submits again, and an admin can remove only a set that is revoked, or outdated and never accepted.
+- **Agents get answers as data** (JD-179): `list_comments` gives a comment that holds a person's answers an `answers` object, with each question, the answer, the comment on it, and where the answers stand. `from` says where an answer comes from: the person gave it to this question, left a suggestion as it was, or gave it before the question changed and has not confirmed it since. `accepted_in` names the comment in which an agent accepted it before. The new tool `respond_to_answers` accepts them, or returns them with a question; after an agent accepted them they can no longer be revoked. An answer is never an approval. `check_for_changes` takes and gives `last_answers` and reports answers sent and revoked, and so does the event `document.changed` (beta). See [Answers to questions](docs/reference/mcp-tools.md#answers-to-questions).
+- **A theme can set two more colours** (JD-179): `--oc-request`, the orange of a request for an approval, and `--oc-questions`, the blue-green of open questions. Without them both are as they are in JoeDocs' own theme, and every theme file works as before. See [What lights a card](docs/theme.md#3-contrast).
+
 ### Changed
 
+- **The skills ask in the document** (JD-179): the planner, the builder, the idea architect, the code review and the issue log put their questions in the document they are about, set no flag for them, accept your answers before they act on them, and never take one as an approval. These five need a server with 0.7.10.
 - **A release no longer waits for the macOS tests.** They run daily on the newest commit instead, because GitHub often has no Mac free, and one missing Mac made the whole CI run, and its badge, show as failed. Each release still builds its macOS (Apple silicon) archive on a Mac.
+- **Restore finds a file by its history** (JD-179), on the History tab, with `joedocs document restore-file` and over the admin API. A file that was archived, came back and was renamed since gets its old name and text back; before, a second file was added beside it. The dialog says so before you confirm.
+- **Dependencies:** Dependabot's updates of 2026-12-30: `rmcp` 3.16.0 to 3.17.0, `serde-saphyr` 3.1.0 to 3.2.0, `thiserror` 2.0.21 to 2.0.24 and `tokio` 1.54.2 to 1.55.0 (PR #91), `rpassword` 7.5.5 to 8.0.0, which reads passwords at the command line's prompts (PR #92), `taiki-e/install-action` 2.91.5 to 2.91.10 in the workflows (PR #93), and a newer Debian base of the container image (PR #90).
+
+### Fixed
+
+- **Back and Forward always show the page the address names** (JD-178). On a page with filters, pressing one of them while the page was still loading could change the address and leave the old results and filters under it.
 
 ## [0.7.9] - 2026-12-29
 
@@ -1023,7 +1043,8 @@ First release: a central MCP server for multi-project documentation, stored as M
 - **Exit codes.** `1` when `check` finds problems, `65` invalid request, `69` cannot listen or run systemd, `70` store fault, `74` output error, `78` configuration error.
 - **Packaging.** A `Dockerfile` and `compose.yaml` for a local server, and GitHub Actions CI on Linux and macOS.
 
-[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.9...HEAD
+[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.10...HEAD
+[0.7.10]: https://github.com/joelee/joedocs-mcp/compare/v0.7.9...v0.7.10
 [0.7.9]: https://github.com/joelee/joedocs-mcp/compare/v0.7.8...v0.7.9
 [0.7.8]: https://github.com/joelee/joedocs-mcp/compare/v0.7.7...v0.7.8
 [0.7.7]: https://github.com/joelee/joedocs-mcp/compare/v0.7.6...v0.7.7

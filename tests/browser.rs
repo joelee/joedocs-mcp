@@ -8,14 +8,26 @@
 //! and CI's `browser` job runs that. A failing test keeps a screenshot in
 //! `target/browser-screenshots/`.
 
+#[path = "browser/answer_cards.rs"]
+mod answer_cards;
+#[path = "browser/answers.rs"]
+mod answers;
 #[path = "browser/approvals.rs"]
 mod approvals;
+#[path = "browser/back.rs"]
+mod back;
 #[path = "common/codes.rs"]
 mod codes;
 #[expect(dead_code, reason = "these tests use only the MCP client helpers")]
 mod common;
+#[path = "browser/lights.rs"]
+mod lights;
 #[path = "browser/on_this_page.rs"]
 mod on_this_page;
+#[path = "browser/questions.rs"]
+mod questions;
+#[path = "browser/restore.rs"]
+mod restore;
 // Only this crate uses the WebDriver client, so it is not in common/mod.rs.
 #[path = "common/webdriver.rs"]
 mod webdriver;
@@ -232,6 +244,18 @@ impl Server {
     }
 }
 
+/// How a test's browser is opened.
+#[derive(Clone, Copy)]
+enum Opens {
+    /// As a person's browser.
+    Plain,
+    /// One that prefers reduced motion.
+    ReducedMotion,
+    /// One whose driver does not wait for a page to load before the next
+    /// command, for tests of a page that has not run its scripts yet.
+    Unwaited,
+}
+
 /// A signed-in browser on a fresh server. Fields drop in order: the
 /// session (and its browser), the driver, then the server.
 struct Page {
@@ -241,15 +265,14 @@ struct Page {
 }
 
 impl Page {
-    /// A signed-in browser on a fresh server with `env`; with `reduced`,
-    /// one that prefers reduced motion.
-    async fn open(browser: Browser, env: &[(&str, &str)], reduced: bool) -> TestResult<Self> {
+    /// A signed-in browser on a fresh server with `env`.
+    async fn open(browser: Browser, env: &[(&str, &str)], opens: Opens) -> TestResult<Self> {
         let server = Server::start(env).await?;
         let driver = Driver::start(browser).await?;
-        let session = if reduced {
-            driver.reduced_motion_session().await?
-        } else {
-            driver.session().await?
+        let session = match opens {
+            Opens::Plain => driver.session().await?,
+            Opens::ReducedMotion => driver.reduced_motion_session().await?,
+            Opens::Unwaited => driver.unwaited_session().await?,
         };
         session.window_size(1280, 1000).await?;
         let page = Self {
@@ -265,6 +288,12 @@ impl Page {
     async fn sign_in(&self) -> TestResult<()> {
         let s = &self.session;
         s.goto(&self.server.url("/admin/login")).await?;
+        s.wait_across_pages(
+            "the sign-in page",
+            "return document.readyState === 'complete' && document.querySelector('.token-sign-in summary') !== null;",
+            WAIT,
+        )
+        .await?;
         s.click(&s.find(".token-sign-in summary").await?).await?;
         s.type_into(&s.find("#token").await?, &self.server.admin_token)
             .await?;
@@ -272,7 +301,7 @@ impl Page {
             .await?;
         s.click(&s.find(".token-sign-in button[type=submit]").await?)
             .await?;
-        s.wait_for(
+        s.wait_across_pages(
             "the Overview after signing in",
             "return location.pathname === '/admin/' && document.documentElement.classList.contains('js');",
             WAIT,
@@ -330,7 +359,17 @@ async fn in_browser_with(
     env: &[(&str, &str)],
     body: impl AsyncFnOnce(&Page) -> TestResult<()>,
 ) -> TestResult<()> {
-    in_browser_motion(browser, test, env, false, body).await
+    in_browser_opened(browser, test, env, Opens::Plain, body).await
+}
+
+/// As [`in_browser`], in a browser whose driver does not wait for pages to
+/// load ([`Opens::Unwaited`]).
+async fn in_unwaited_browser(
+    browser: Browser,
+    test: &str,
+    body: impl AsyncFnOnce(&Page) -> TestResult<()>,
+) -> TestResult<()> {
+    in_browser_opened(browser, test, &[], Opens::Unwaited, body).await
 }
 
 /// As [`in_browser_with`]; with `reduced`, in a browser that prefers
@@ -342,7 +381,23 @@ async fn in_browser_motion(
     reduced: bool,
     body: impl AsyncFnOnce(&Page) -> TestResult<()>,
 ) -> TestResult<()> {
-    let page = Page::open(browser, env, reduced)
+    let opens = if reduced {
+        Opens::ReducedMotion
+    } else {
+        Opens::Plain
+    };
+    in_browser_opened(browser, test, env, opens, body).await
+}
+
+/// As [`in_browser_with`], in a browser opened as `opens` says.
+async fn in_browser_opened(
+    browser: Browser,
+    test: &str,
+    env: &[(&str, &str)],
+    opens: Opens,
+    body: impl AsyncFnOnce(&Page) -> TestResult<()>,
+) -> TestResult<()> {
+    let page = Page::open(browser, env, opens)
         .await
         .map_err(|e| format!("{browser}: could not open the page: {e}"))?;
     let Err(error) = body(&page).await else {
@@ -467,6 +522,98 @@ async fn driver_that_never_reports_its_port_names_the_time_limit() -> TestResult
     ensure(runs == 1, || {
         format!("a timed-out driver ran {runs} times, not once")
     })
+}
+
+/// JD-179 STEP-01: every start gives the driver a `TMPDIR` of its own, and
+/// a driver that never comes up leaves none of them behind.
+#[tokio::test]
+async fn a_driver_that_fails_leaves_no_folder() -> TestResult<()> {
+    let dir = TempDir::new()?;
+    let folders = dir.path().join("folders");
+    let program = stand_in_driver(
+        dir.path(),
+        &format!(
+            "echo \"$TMPDIR\" >> '{}'\nmkdir -p \"$TMPDIR/profile/cache\"\nexit 3",
+            folders.display()
+        ),
+    )?;
+    if Driver::start_program(Browser::Chrome, &program, &[], WAIT)
+        .await
+        .is_ok()
+    {
+        return Err("the stand-in driver started".into());
+    }
+    let used = std::fs::read_to_string(&folders)?;
+    let used: Vec<&Path> = used.lines().map(Path::new).collect();
+    ensure(used.len() == 2 && used[0] != used[1], || {
+        format!("not a folder of its own for each start: {used:?}")
+    })?;
+    for folder in used {
+        ensure(folder != std::env::temp_dir(), || {
+            format!("the driver ran in the shared {}", folder.display())
+        })?;
+        ensure(!folder.exists(), || {
+            format!("{} is left behind", folder.display())
+        })?;
+    }
+    Ok(())
+}
+
+/// The sockets in `dir` and below it.
+fn sockets_in(dir: &Path) -> TestResult<Vec<PathBuf>> {
+    use std::os::unix::fs::FileTypeExt as _;
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            found.extend(sockets_in(&entry.path())?);
+        } else if kind.is_socket() {
+            found.push(entry.path());
+        }
+    }
+    Ok(found)
+}
+
+/// JD-179 STEP-01: what a browser writes to the temporary folder goes to
+/// its driver's own, which is gone once the driver has stopped. A socket's
+/// path there stays short enough for macOS.
+async fn a_browser_leaves_no_folder(browser: Browser) -> TestResult<()> {
+    let driver = Driver::start(browser).await?;
+    let folder = driver.folder().to_path_buf();
+    let session = driver.session().await?;
+    session.goto("about:blank").await?;
+    let written = std::fs::read_dir(&folder)?.count();
+    ensure(written > 0, || {
+        format!("{browser} wrote nothing to {}", folder.display())
+    })?;
+    let sockets = sockets_in(&folder)?;
+    ensure(browser == Browser::Firefox || !sockets.is_empty(), || {
+        format!("{browser} made no socket in {}", folder.display())
+    })?;
+    for socket in sockets {
+        let length = socket.as_os_str().len();
+        ensure(length < 100, || {
+            format!("{} has {length} characters", socket.display())
+        })?;
+    }
+    drop(session);
+    drop(driver);
+    ensure(!folder.exists(), || {
+        format!("{} is left behind", folder.display())
+    })
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_leaves_no_temporary_folder() -> TestResult<()> {
+    a_browser_leaves_no_folder(Browser::Chrome).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_leaves_no_temporary_folder() -> TestResult<()> {
+    a_browser_leaves_no_folder(Browser::Firefox).await
 }
 
 /// JD-137 AMD01-06 (JD-139 LOW-02): a driver that closes its stdout

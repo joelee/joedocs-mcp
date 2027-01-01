@@ -106,6 +106,16 @@ Changes made after the backup are lost, so go back soon or not at all.
 
 ## Version notes
 
+### 0.7.9 to 0.7.10
+
+- **Migration 20** runs on the first start, making the database version 20: it adds the tables of questions and answers. Nothing existing changes, and the index is not rebuilt. **Take the backup in step 1 first:** going back to 0.7.9 means restoring it, because 0.7.9 refuses a version 20 database (`database schema version 20 is newer than this build supports (19)`). Changes made after the backup are lost ([going back](#4-going-back)).
+- **Answer on the page.** When an agent asks something in a document, its card on the Board lights up in blue-green, and the page has an Answer button behind each question. Everyone who may comment can answer ([how](reference/admin-web-interface.md)).
+- **Answers that you have not sent are in the database only,** not in the vault or the history, so that nobody else reads them. A backup made with `joedocs backup` holds them. `joedocs reindex` keeps them. Sent answers are comments, in the vault and the history as always.
+- **A write with a mistake in a question's marker is refused,** with the line and a correct example. A marker is an HTML comment that starts with `ua:`, such as `<!-- ua:D-01 yesno -->`. A document of yours that has such comments for another reason keeps them, and a write that leaves them as they are is still taken ([Questions](reference/documents.md#questions)).
+- **If a document already has markers from before the upgrade,** run `joedocs reindex` once, or change the document: its questions are listed from then on.
+- **Start a new session in each agent,** so that it reads the new skills and finds the tool `respond_to_answers`. The five that ask questions (planner, builder, idea architect, code review and issue log) need a server with 0.7.10. If your server replaces one with a text of your own, compare it with the new one ([Answering questions](skills/README.md#answering-questions)).
+- **On a card with several reasons** the request for an approval now stands first, then questions, then the `attention` flag, which stood first before.
+
 ### 0.7.8 to 0.7.9
 
 - **Migration 19** runs on the first start, making the database version 19: it adds the approvals, empty until the first one. Nothing existing changes, and the index is not rebuilt. **Take the backup in step 1 first:** going back to 0.7.8 means restoring it, because 0.7.8 refuses a version 19 database (`database schema version 19 is newer than this build supports (18)`). Changes made after the backup are lost ([going back](#4-going-back)).

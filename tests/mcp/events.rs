@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use joedocs::clock::{Clock as _, format_timestamp};
 
+use super::answers::{asking, revoke, send};
 use super::*;
 
 /// How long an event may take after its change (AC-01).
@@ -448,6 +449,48 @@ async fn a_stream_tells_of_approvals_also_from_a_cursor_of_0_7_8() {
     let event = stream.event(Duration::from_secs(1)).await.unwrap();
     let approvals = event["data"]["changes"][0]["approvals"].as_array().unwrap();
     assert_eq!(approvals.len(), 2, "{event}");
+    writer.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+/// JD-179 AC-13: answers sent and revoked each send an event, without any
+/// text; and a cursor from 0.7.9, which has no answers, misses none.
+#[tokio::test]
+async fn a_stream_tells_of_answers_also_from_a_cursor_of_0_7_9() {
+    let (server, writer) = asking().await.unwrap();
+    let wire = Wire::open(&server, "2026-07-28").await.unwrap();
+    let schema = event_type(&wire).await.unwrap()["payloadSchema"].clone();
+    let from = |cursor: &Value| json!({"arguments": {"document_id": "JD-1"}, "cursor": cursor});
+    let (mut stream, _) = EventStream::open(&wire, from(&Value::Null)).await.unwrap();
+
+    let given = [("D-02", "ANSWER-TEXT", "COMMENT-TEXT")];
+    let id = send(&server, "wendy", None, &given, false).unwrap();
+    let sent = stream.event(SOON).await.unwrap();
+    fits(&sent["data"], &schema, "data").unwrap();
+    let change = &sent["data"]["changes"][0];
+    assert_eq!(change["answers"][0]["id"], id, "{sent}");
+    assert_eq!(change["answers"][0]["status"], "submitted");
+
+    revoke(&server, "wendy", &id).unwrap();
+    let revoked = stream.event(SOON).await.unwrap();
+    fits(&revoked["data"], &schema, "data").unwrap();
+    let change = &revoked["data"]["changes"][0];
+    assert_eq!(change["comments"], json!([]), "{revoked}");
+    assert_eq!(change["answers"][0]["id"], id);
+    assert_eq!(change["answers"][0]["status"], "revoked");
+    for told in [&sent, &revoked] {
+        assert!(!told.to_string().contains("-TEXT"), "{told}");
+    }
+    drop(stream);
+
+    let (mut stream, active) = EventStream::open(&wire, from(&json!("2;JD-1:2:1:0")))
+        .await
+        .unwrap();
+    assert_eq!(active["truncated"], false, "{active}");
+    let event = stream.event(Duration::from_secs(1)).await.unwrap();
+    let change = &event["data"]["changes"][0];
+    assert_eq!(change["comments"], json!([]), "{event}");
+    assert_eq!(change["answers"].as_array().unwrap().len(), 1, "{event}");
     writer.cancel().await.unwrap();
     server.stop().await.unwrap();
 }

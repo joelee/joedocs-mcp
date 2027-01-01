@@ -172,8 +172,9 @@
       htmx.process(wrapper);
     }
     window.scrollTo(0, y);
-    // app.js draws diagrams, sets up sorting and the Files panel's folds.
-    wrapper.dispatchEvent(new CustomEvent("joedocs:swapped", { bubbles: true }));
+    // app.js draws diagrams, sets up sorting and the Files panel's folds;
+    // answers.js takes the parts that stand outside the wrapper.
+    wrapper.dispatchEvent(new CustomEvent("joedocs:swapped", { bubbles: true, detail: { page: next } }));
     // After the folds, which change the panel's height; the browser keeps a
     // position past a shorter box's end at its end.
     for (const place of places) {

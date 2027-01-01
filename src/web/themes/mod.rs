@@ -778,6 +778,140 @@ mod tests {
         );
     }
 
+    /// The value `themes.css` gives a theme's `variable`.
+    fn value(catalogue: &Catalogue, theme: &str, variable: &str) -> String {
+        let css = catalogue.stylesheet();
+        let (_, block) = css.split_once(&format!("=\"{theme}\"] {{\n")).unwrap();
+        let (block, _) = block.split_once("}\n").unwrap();
+        block
+            .lines()
+            .find_map(|line| line.trim().strip_prefix(&format!("{variable}: ")))
+            .and_then(|value| value.strip_suffix(';'))
+            .unwrap_or_else(|| panic!("{theme} has no {variable}"))
+            .to_owned()
+    }
+
+    /// A theme named `mine`, from Nord (dark) or Catppuccin Latte (light)
+    /// with `lines` added.
+    fn mine(mode: Mode, lines: &str) -> Result<Catalogue, Problems> {
+        let from = match mode {
+            Mode::Dark => "nord",
+            Mode::Light => "catppuccin-latte",
+        };
+        let from = BUNDLED.iter().find(|b| b.name == from).unwrap().palette;
+        let fs = MemFs::new()
+            .with_dir(DIR)
+            .with(format!("{DIR}/mine.css"), format!("{lines}\n{from}"));
+        load(&settings(), &fs)
+    }
+
+    /// JD-179 D-22: a theme that sets neither colour has the orange of a
+    /// request for approval that 0.7.9 had, and the blue-green of questions.
+    #[test]
+    fn a_theme_without_the_two_lines_has_the_built_in_colours() {
+        let catalogue = Catalogue::bundled(&settings());
+        for bundled in &BUNDLED {
+            let mode = parse(bundled.palette).unwrap().mode();
+            let (slot, request, questions) = match mode {
+                Mode::Light => ("l", "#e65100", "#007c91"),
+                Mode::Dark => ("d", "#ff7a00", "#2fd4f0"),
+            };
+            let of = |token| value(&catalogue, bundled.name, &format!("--{slot}-{token}"));
+            assert_eq!(of("request"), request, "{}", bundled.name);
+            assert_eq!(of("questions"), questions, "{}", bundled.name);
+        }
+        // A line whose value is no colour was let through before, and is.
+        let css = "--oc-request: orange;\n--oc-questions: var(--x);";
+        let catalogue = mine(Mode::Dark, css).unwrap();
+        assert_eq!(value(&catalogue, "mine", "--d-request"), "#ff7a00");
+        assert_eq!(value(&catalogue, "mine", "--d-questions"), "#2fd4f0");
+    }
+
+    #[test]
+    fn a_theme_file_can_set_either_colour_or_both() {
+        let of = |mode, lines: &str| {
+            let catalogue = mine(mode, lines).unwrap();
+            let slot = if mode == Mode::Light { "l" } else { "d" };
+            ["request", "questions"]
+                .map(|token| value(&catalogue, "mine", &format!("--{slot}-{token}")))
+        };
+        assert_eq!(
+            of(Mode::Dark, "--oc-request: #FFB000;"),
+            ["#ffb000", "#2fd4f0"]
+        );
+        assert_eq!(
+            of(Mode::Dark, "--oc-questions: #c0a0ff;"),
+            ["#ff7a00", "#c0a0ff"]
+        );
+        assert_eq!(
+            of(
+                Mode::Light,
+                "--oc-request: #b04000;\n--oc-questions: #5030c0;"
+            ),
+            ["#b04000", "#5030c0"]
+        );
+        // The rest of the theme stays as it was.
+        let plain = mine(Mode::Dark, "").unwrap();
+        let set = mine(Mode::Dark, "--oc-request: #ffb000;").unwrap();
+        assert_eq!(
+            value(&plain, "mine", "--d-accent"),
+            value(&set, "mine", "--d-accent")
+        );
+    }
+
+    /// Too light on a light page, too dark on a dark one: moved until it
+    /// reaches 3:1 on the page and on a card, and not further.
+    #[test]
+    fn a_colour_that_is_too_faint_is_moved_until_it_is_seen() {
+        use super::colour::{Rgb, contrast};
+        for (mode, slot, lines) in [
+            (Mode::Light, "l", "--oc-request: #ffd9a0;"),
+            (Mode::Dark, "d", "--oc-request: #402000;"),
+        ] {
+            let catalogue = mine(mode, lines).unwrap();
+            let rgb = |token: &str| {
+                Rgb::parse(&value(&catalogue, "mine", &format!("--{slot}-{token}"))).unwrap()
+            };
+            assert!(!lines.contains(&rgb("request").to_string()));
+            let least = ["bg", "surface"]
+                .map(|ground| contrast(rgb("request"), rgb(ground)))
+                .into_iter()
+                .fold(f64::MAX, f64::min);
+            assert!((3.0..3.2).contains(&least), "{mode:?}: {least:.2}");
+        }
+    }
+
+    /// A file that says `dark` over a white page moves its colours lighter,
+    /// where none can be seen: they become the text's colour, and the theme
+    /// is taken as before.
+    #[test]
+    fn a_colour_that_no_step_can_mend_takes_the_texts_colour() {
+        let text = "color-scheme: dark;\n--oc-background: #ffffff;\n--oc-foreground: #101010;\n\
+                    --oc-accent: #0000a0;\n--oc-red: #900000;\n--oc-green: #004000;\n\
+                    --oc-yellow: #403000;\n--oc-blue: #0000a0;\n--oc-purple: #500050;\n";
+        let fs = MemFs::new()
+            .with_dir(DIR)
+            .with(format!("{DIR}/mine.css"), text);
+        let catalogue = load(&settings(), &fs).unwrap();
+        for token in ["request", "questions"] {
+            let token = format!("--d-{token}");
+            assert_eq!(value(&catalogue, "mine", &token), "#101010", "{token}");
+        }
+    }
+
+    #[test]
+    fn a_line_with_a_broken_colour_is_a_problem_that_names_it() {
+        for (key, broken) in [("request", "#e65"), ("questions", "#00zz91")] {
+            let problems = mine(Mode::Light, &format!("--oc-{key}: {broken};")).unwrap_err();
+            assert_eq!(
+                problems.0,
+                [format!(
+                    "{DIR}/mine.css: line 1: `--oc-{key}` is not a colour of the form #rrggbb"
+                )]
+            );
+        }
+    }
+
     #[test]
     fn the_page_colours_are_the_default_light_themes() {
         let mut set = settings();

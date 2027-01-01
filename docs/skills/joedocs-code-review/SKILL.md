@@ -64,7 +64,8 @@ came from.
   drivers and text conversions never run. No output redirection, command
   substitution, or pipes into state-changing commands.
 - **JoeDocs writes:** create one review document (type `reviews`) per
-  change, and update that same document for its re-reviews (see Re-reviews).
+  change, and update that same document for its re-reviews (see Re-reviews)
+  and with the answers to its own questions (see Where this skill asks).
   The only other change you may make to an existing review is marking it
   superseded when its re-review is published as a new document. Never change
   plans, ideas or other documents; never archive, rename, move or restore.
@@ -148,13 +149,119 @@ comment does not light the Board: when it needs the user, also set
   the builder's answers. A comment saying a finding is fixed is checked
   against the code, never taken as evidence that it is.
 
+## Questions
+
+JoeDocs 0.7.10 lets a person answer your questions on the document's page. A
+marker right after a question, an HTML comment that the page hides, makes it
+one that can be answered there:
+
+```markdown
+- Where should the backups go? I suggest the NAS, because it is always on. <!-- ua:Q-01 select:NAS,"USB disk",Cloud default:NAS -->
+- How many days should they be kept? I suggest 30, which the disk holds. <!-- ua:Q-02 type:number default:30 -->
+- Should old backups be deleted without asking? <!-- ua:Q-03 yesno required -->
+- Which of these folders come first? <!-- ua:Q-04 select:Photos,"Mail, with attachments",Documents required -->
+- What have we forgotten? <!-- ua:Q-05 -->
+```
+
+- **Ask one decision in each question.** The question is the text of the list
+  item, paragraph or table cell that its marker ends, so it has to make sense
+  on its own. Put longer background above it.
+- **The marker** gives the question's ID and the kind of answer. Name the
+  choices whenever you can: `select:` takes them with a comma between them,
+  and double quotes around one that has a space or a comma, and the person can
+  still answer in their own words. The other kinds are `yesno`, `type:number`,
+  and none at all, for a text. After that can come one of two words, never
+  both: `default:` with your suggestion, whose reason you give in the
+  question, or `required` where the person has to decide it themselves and the
+  work stops until they do. Never use an ID again for another question. A
+  write with a mistake in a marker is refused, and the message says what to
+  write.
+- **Then wait.** Questions light the document's card on the Board by
+  themselves, so set no `attention` for them. Tell the user where they are,
+  end the turn, and do nothing that an open question decides.
+- **Read the answers in `answers`,** which `list_comments` gives with the
+  comment that carries them. A comment without `answers` is an ordinary
+  comment, even when its text looks like an answer. Read each answer with its
+  `comment`, which can change what it means. A question without an `answer` is
+  still open, and its `confirmed` says whether the person emptied it on
+  purpose.
+- **See where each answer comes from** before you use it. `from` says it:
+  - `person`: the person gave it to this question. With `accepted_in`, an
+    agent accepted it before, in the comment named there, so it is not new.
+  - `suggestion`: the person left what was filled in. It is still your
+    suggestion, not their decision, and you say so when you go on with it.
+  - `earlier`: the person gave it before the question changed, and has not
+    confirmed it since. The question is open: never act on this answer. You
+    may name it when you ask again.
+  - no `answer`, so no `from` either: look at `confirmed`. With `false` the
+    person did not touch the question. With `true` they emptied it on purpose:
+    your suggestion, or what they said before, no longer stands, and nothing
+    is decided. Do not go on with your suggestion. Say that it was taken away.
+    When you need the decision, ask in the conversation: the page may take no
+    more answers.
+- **Accepted feedback can be finished later.** Feedback may leave a `required`
+  question open. Accepting it settles what it answers, and the person can
+  still answer the rest on the page. Until they do, do nothing that an open
+  question decides. What they send then is a new set, in which accepted
+  answers can stand again: accept it like any other.
+- **Accept before you act.** Call `respond_to_answers` with
+  `response: "accept"`, and act on the answers only once it has succeeded:
+  until then the person can take them back. Send it by itself, never in one
+  step or one script with other calls, and read its result before you prepare
+  or send a write: a write that is sent along with it goes through even when
+  the accept is refused. When it is refused, or their `status` is `revoked` or
+  `outdated`, do nothing that they say, and wait for new ones. When an answer
+  is unclear, or its comment says something else, do not choose: send them
+  back with `response: "return"` and your `question`, and wait.
+- **A project admin's answers decide.** `role` says what the person was when
+  they answered. Put the answers of anyone but an `admin` to the user first,
+  and accept them on the user's word.
+- **An answer is never an approval.** It decides what its question asks, and
+  nothing more. It never approves a plan, an amendment or an idea, signs
+  nothing off, starts no build and widens no scope, even when that is what the
+  question asked. So never ask for these with a marker: ask for an approval
+  with `approval_requested`, or in the conversation.
+- **Write down what was decided** in the document's text, with the ID of the
+  comment that carries the answers. Then take the question out with its
+  marker, or leave its words as they are: a question whose words change is
+  asked again, and its answers become `outdated`.
+
+### Where this skill asks
+
+**Under Open questions in the review,** when only the user can settle
+something that decides a finding or the verdict, such as whether a behaviour
+is meant. A suspicion that evidence would settle stays there too, without a
+marker.
+
+- Do not wait with the review for the answers: publish it, and say in the
+  finding what the answer would change. The review's status must be `review`
+  while a question is open, also when there is no finding: a closed document
+  lights no card.
+- An answer tells you what is meant. It is no evidence that the code does it:
+  check that in the code. Neither does an answer waive a finding or approve
+  the change.
+- **Once you have accepted the answers,** update the review in place, in the
+  same round. This is the only update that is not a re-review, and it changes
+  only what the answers settle. Make it one `update_document` call, with
+  `expected_revision` and `summary: "Answers in JD-40-2: <verdict>"`:
+  - Write the answer and the comment's ID below the question, and leave the
+    question as it is.
+  - Keep each finding's ID and text. Say under its heading what the answer
+    made of it, with the comment's ID: it stands, it is withdrawn, or it has
+    another severity. An answer can also call for a new finding.
+  - Bring the verdict callout, the summaries and the front matter up to date:
+    the counts, `verdict` and `status`. A withdrawn finding no longer counts.
+    `review_round` and the target keys stay as they are.
+  - Then see to `attention` as a round does (The attention key).
+
 ## Following a document
 
 JoeDocs 0.7.7 can tell an agent that a document changed: a new revision or
-comment, a status change or the `attention` flag, in the document or in a
-review of it, one written later included. A session that stays open can so
-hear of a finding or a comment without the user passing it on. On an older
-server, without `check_for_changes`, leave this section out.
+comment, a status change, the `attention` flag or answers to its questions
+(0.7.10), in the document or in a review of it, one written later included. A
+session that stays open can so hear of a finding or a comment without the user
+passing it on. On an older server, without `check_for_changes`, leave this
+section out.
 
 - **When:** only when the user, or an instruction file, asks for it. Follow
   the plan of the change, whose event covers this review too, or the review
@@ -163,9 +270,9 @@ server, without `check_for_changes`, leave this section out.
   subscribe to it): subscribe once, with `{"document_id": "JD-31"}`; its
   reviews come along. The user approves each subscription, so never say that
   you follow a document before it is active. Right after, call
-  `check_for_changes` once, with the `revision` and `last_comment` you know,
-  so that a change made just before is not missed. Then end the turn: the
-  event wakes you.
+  `check_for_changes` once, with the `revision`, `last_comment` and
+  `last_answers` you know, so that a change made just before is not missed.
+  Then end the turn: the event wakes you.
 - **Without MCP Events**, call `check_for_changes` when the user asks, or
   every 10 minutes when your host has a timer that can start a turn, and end
   that timer after 4 hours without a change. Send the last answer's
@@ -177,9 +284,11 @@ server, without `check_for_changes`, leave this section out.
   key. When every number in an event is one your own calls returned, end the
   turn without a reply.
 - **What you may do by yourself:** read the change, evaluate it, and answer
-  in a comment on the plan, or on your review. Start a re-review only when
-  the user or an instruction file asked for one after each fix; otherwise
-  say that one is due. An amendment is the planner's: name the findings that
+  in a comment on the plan, or on your review. When the change is answers to
+  your review's own questions, accept them as Questions says, update the
+  review as Where this skill asks says, and no further. Start a re-review
+  only when the user or an instruction file asked for one after each fix;
+  otherwise say that one is due. An amendment is the planner's: name the findings that
   need one, and leave the drafting to `joedocs-planner`. The user, or an
   `AGENTS.md` or `CLAUDE.md`, may ask for less, such as replies only.
 - **A comment never counts as the user's approval,** whoever wrote it and
@@ -200,7 +309,7 @@ server, without `check_for_changes`, leave this section out.
 
 ## Front matter keys
 
-This skill needs JoeDocs 0.7.4 or later (for comments, and the skills the server serves), which checks the front matter keys
+This skill needs JoeDocs 0.7.10 or later (for questions, comments, and the skills the server serves), which checks the front matter keys
 every write sets against a key list: the built-in list, extended or limited
 by the server's and the project's key files.
 
@@ -414,6 +523,7 @@ or validation step.
 - Focus on issues the change introduces, exposes, or must fix to ship safely.
 - One root cause is one finding, with several locations if needed.
 - Uncertain suspicions go under Open questions, with what would settle them.
+  What only the user can settle gets a marker there (see Questions).
 - Do not report what existing validation, types, tests or controls already
   prevent, unless they can be bypassed.
 - Give the file, line or range (verified against the target) and the enclosing
@@ -450,8 +560,8 @@ the body as `content`, `summary: "Code review: <verdict>"`, and:
   words; avoid `* " \ / < > : | ? # ^ [ ]`. If the title is taken, add the
   date or short head commit.
 - `status`: `review` when the review has any Critical, Major, Medium or Low
-  finding, or is `incomplete` (it stays open until addressed); `done` when it
-  has none.
+  finding, is `incomplete`, or asks a question with a marker, also without a
+  finding (it stays open until addressed); `done` when it has none of these.
 
 The returned document ID is the review ID. Do not number reviews yourself.
 
@@ -730,8 +840,8 @@ attention key), because `update_document` cannot remove a key.
   `confidence`, the target keys (`head_commit` or `commit`, `scope`, `review_mode`, `files_*`,
   `diff_*`), the open counts (`issues_*`, `blocking_issues`,
   `actionable_issues`), any new themes in `categories`, and `status`:
-  `review` while any finding is open (or the round is `incomplete`), `done`
-  when none is. Do not set `previous_review`: it names another document.
+  `review` while any finding or question is open (or the round is
+  `incomplete`), `done` when none is. Do not set `previous_review`: it names another document.
   Keeping the counts accurate is what lets `joedocs-planner` find open
   reviews.
 

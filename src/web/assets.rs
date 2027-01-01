@@ -47,6 +47,11 @@ const FILES: &[Asset] = &[
         bytes: include_bytes!("assets/document.js"),
     },
     Asset {
+        name: "answers.js",
+        content_type: "text/javascript; charset=utf-8",
+        bytes: include_bytes!("assets/answers.js"),
+    },
+    Asset {
         name: "editor.js",
         content_type: "text/javascript; charset=utf-8",
         bytes: include_bytes!("assets/editor.js"),
@@ -138,6 +143,9 @@ pub struct Urls {
     pub filters: &'static str,
     /// `document.js`, loaded only by a document's latest revision.
     pub document: &'static str,
+    /// `answers.js`, loaded by a document's latest revision for a person
+    /// who may answer its questions.
+    pub answers: &'static str,
     /// `editor.js`, the Markdown editor (JD-141), loaded only by pages
     /// with one.
     pub editor: &'static str,
@@ -168,6 +176,7 @@ pub(crate) fn urls(look: &Look) -> Urls {
         board: url("board.js"),
         filters: url("filters.js"),
         document: url("document.js"),
+        answers: url("answers.js"),
         editor: url("editor.js"),
         icon: url("favicon.ico"),
         icon_svg: url("favicon.svg"),

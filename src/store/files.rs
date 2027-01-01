@@ -337,6 +337,7 @@ fn new_file_text(
     path: &str,
     max_document_bytes: u64,
 ) -> Result<String, Error> {
+    super::documents::check_questions(None, &request.content)?;
     let mut extra = Fields::new();
     super::legacy_keys::refuse_file_input(&request.front_matter, "")?;
     front_matter::apply_file(

@@ -604,6 +604,29 @@ pub fn find_by_title(
     .optional()
 }
 
+/// The archived document whose title is `target` (ignoring case): the one
+/// archived last, then one in `project`. The index has no aliases of what is
+/// in the archive.
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub fn find_archived_by_title(
+    conn: &Connection,
+    project: &str,
+    target: &str,
+) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT d.id FROM documents d JOIN projects p ON p.id = d.project_id
+         WHERE d.archived_at IS NOT NULL AND d.title = ?2 COLLATE NOCASE
+         ORDER BY d.archived_at DESC, p.name = ?1 DESC, d.project_id, d.seq DESC
+         LIMIT 1",
+        [project, target],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
 /// The live files of `document_id` whose path is `target`, or ends with
 /// `/<target>` (ignoring case), for a wiki link.
 ///

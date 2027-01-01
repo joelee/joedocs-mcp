@@ -9,6 +9,8 @@ pub mod headings;
 mod id;
 pub mod keys;
 pub mod links;
+pub mod questions;
+mod signs;
 mod title;
 
 pub use file::{FilePath, INDEX_STEM, MAX_FILE_DEPTH, RESERVED_MARK, folder_case_clash};

@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use super::pages::view::SessionView;
-use super::reasons::Reasons;
+use super::reasons::{self, Reasons};
 use crate::store::{
     self, Arrow, Direction, DocumentInfo, LinkGraph, LinkKind, Node, Side, Store, Style, TextLink,
     Way, succession,
@@ -233,6 +233,7 @@ pub(crate) fn build(
     shown: &DocumentInfo,
     file: Option<&str>,
     text: &[TextLink],
+    closed: &[String],
 ) -> Result<LinkMap, store::Error> {
     let edges = store.document_links(&shown.id, file, text)?;
     let graph = LinkGraph::build(&edges);
@@ -280,7 +281,7 @@ pub(crate) fn build(
     for ((side, doc_type, group), (drawn, listed)) in members.into_iter().zip(allot(&sizes)) {
         let mut nodes = Vec::new();
         for (node, vis) in &group[..drawn] {
-            let (map_node, card) = describe(store, node, vis, cards.len(), &comments)?;
+            let (map_node, card) = describe(store, node, vis, cards.len(), &comments, closed)?;
             nodes.push(map_node);
             cards.push(card);
         }
@@ -393,6 +394,7 @@ fn describe(
     vis: &Visibility,
     n: usize,
     comments: &HashMap<String, u64>,
+    closed: &[String],
 ) -> Result<(MapNode, Card), store::Error> {
     let key = format!("lm-card-{n}");
     // A node outside the set says only how it links and this document's
@@ -437,6 +439,7 @@ fn describe(
                     attention: Reasons::of(
                         store.attention_text(&info.id)?,
                         &store.approval_requests(&info.id)?,
+                        &reasons::waiting(store, info, closed)?,
                     ),
                 },
             )

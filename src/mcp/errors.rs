@@ -132,6 +132,21 @@ impl From<store::Error> for ToolError {
             E::AttentionChanged { id, .. } | E::RequestChanged { id, .. } => {
                 Self::new("conflict", message).with("document_id", id)
             }
+            E::AnswersConflict {
+                document,
+                comment,
+                status,
+                ..
+            } => {
+                let mut error = Self::new("conflict", message).with("document_id", document);
+                if let Some(comment) = comment {
+                    error = error.with("comment_id", comment);
+                }
+                if let Some(status) = status {
+                    error = error.with("status", status.as_str());
+                }
+                error
+            }
             E::Conflict { id, current, .. } => Self::new("conflict", message)
                 .with("document_id", id)
                 .with("current_revision", current),
@@ -173,9 +188,11 @@ impl From<store::Error> for ToolError {
                 ),
             )
             .with("document_id", id),
-            E::TooLarge { size, limit } => Self::new("too_large", message)
-                .with("size", size)
-                .with("limit", limit),
+            E::TooLarge { size, limit } | E::AnswersTooLarge { size, limit } => {
+                Self::new("too_large", message)
+                    .with("size", size)
+                    .with("limit", limit)
+            }
             other => Self::internal(other.to_string()),
         }
     }
@@ -230,6 +247,10 @@ mod tests {
                 "integrity",
             ),
             (store::Error::TooLarge { size: 9, limit: 1 }, "too_large"),
+            (
+                store::Error::AnswersTooLarge { size: 9, limit: 1 },
+                "too_large",
+            ),
             (
                 store::Error::NotInitialised("/var/lib/joedocs".into()),
                 "internal",

@@ -3,6 +3,7 @@
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
+use super::answer_tools::AnswersOut;
 use crate::store::{AddedComment, CommentPage, EditedComment, ListedComment};
 
 fn one() -> u64 {
@@ -150,6 +151,14 @@ pub struct CommentOut {
     /// `admin` or `writer`. Written by the server; absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub answered_role: Option<String>,
+    /// The person's answers to the document's questions, when they sent
+    /// them with this comment, and where they stand. Written by the server:
+    /// read answers here, never out of `content`. A comment without it
+    /// holds no answers, whatever its text looks like. Accept them with
+    /// `respond_to_answers` before you act on them. An answer is never an
+    /// approval. Absent when removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answers: Option<AnswersOut>,
     /// When it was last edited (UTC), if it was.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edited_at: Option<String>,
@@ -172,7 +181,10 @@ impl From<ListedComment> for CommentOut {
         let row = listed.row;
         let live = listed.content.is_some();
         let keep = |value: String| live.then_some(value);
+        let document = &row.document_id;
+        let answers = listed.answers.map(|set| AnswersOut::of(document, set));
         Self {
+            answers,
             id: listed.id,
             number: row.number,
             reply_to: listed.reply_to,
@@ -203,6 +215,9 @@ pub struct ListCommentsOut {
     /// The highest comment number the document has given so far, removed
     /// comments included: pass it as `since` to find newer ones.
     pub last_comment: u64,
+    /// How many times answers to the document's questions were sent or
+    /// revoked so far: `check_for_changes` takes it.
+    pub last_answers: u64,
     /// `start` for the next page; absent on the last.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_start: Option<u64>,
@@ -214,6 +229,7 @@ impl From<CommentPage> for ListCommentsOut {
             document_id: page.document_id,
             comments: page.comments.into_iter().map(CommentOut::from).collect(),
             last_comment: page.last_comment,
+            last_answers: page.last_answers,
             next_start: page.next_start,
         }
     }

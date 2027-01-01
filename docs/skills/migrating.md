@@ -82,7 +82,7 @@ OpenCode loads the served skills as its own, and now and then takes the bridge i
 
 ### Antigravity and other clients
 
-Antigravity was not tried for 0.7.4. Any client that calls MCP tools can take the bridge, so:
+Antigravity followed the served code review skill in a review and its re-review (2026-12-25); how it read the skill was not recorded. Any client that calls MCP tools can take the bridge. For both:
 
 1. Remove the copies from the folders it read them from.
 2. Add the [standing line](README.md#an-optional-standing-line) to the instructions file it always loads, unless the check in section 2 shows it finds the skills without it.

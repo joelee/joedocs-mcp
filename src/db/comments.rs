@@ -150,7 +150,7 @@ pub fn last_before(
     conn: &Connection,
     document_id: &str,
     time: &str,
-) -> rusqlite::Result<(u64, u64, u64)> {
+) -> rusqlite::Result<(u64, u64, u64, u64)> {
     conn.query_row(
         "SELECT
              (SELECT coalesce(max(revision), 0) FROM revisions
@@ -158,9 +158,12 @@ pub fn last_before(
              (SELECT coalesce(max(number), 0) FROM comments
               WHERE document_id = ?1 AND created_at < ?2),
              (SELECT coalesce(max(number), 0) FROM approvals
+              WHERE document_id = ?1 AND created_at < ?2),
+             (SELECT coalesce(max(CASE WHEN revoked_at < ?2 THEN revoked_seq ELSE sent_seq END), 0)
+              FROM answer_sets JOIN comments ON comments.id = answer_sets.comment_id
               WHERE document_id = ?1 AND created_at < ?2)",
         [document_id, time],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     )
 }
 

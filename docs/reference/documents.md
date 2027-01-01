@@ -43,6 +43,8 @@ From 0.7.2, an agent or a user can comment on a document, and answer a comment, 
 
 From 0.7.6, a person can resolve a document's `attention` flag with a comment, in the web interface. It is one action and two commits: the comment, whose front matter keeps the flag's text as `resolved_attention`, then a document revision that removes `attention`, with the summary `Attention resolved in JD-42-3`. Everything is checked first, so a refusal writes nothing; it is refused when the flag changed or is gone. If the server stops between the two commits, the comment is there and the flag is still lit. The document's status stays as it was: resolving a flag approves nothing. Editing, removing and restoring the comment keep the key.
 
+From 0.7.10, a comment can hold a person's answers to a document's questions; see [Answers](#answers). Nobody edits such a comment, not even its author, who revokes the answers and sends them again. An administrator can remove it only when the answers are revoked, or outdated and never accepted. Anything else is refused with `conflict`.
+
 ### Approvals
 
 From 0.7.9, JoeDocs keeps a record of each approval of a document's file, apart from the comments. A record is a file in the document's folder, `~approvals/<n>.md`, named by an ID such as `JD-42-A3`: the `A` tells it from the comment `JD-42-3`. Withdrawing an approval adds a second record, which names the first. Records are never changed or deleted, and no client can name one of these files.
@@ -93,6 +95,119 @@ A person's own edit of these keys, and a command run on the server, are never re
 **Which file was approved.** An approval belongs to one file, not to a path. It follows the file through a rename, and through an archive and its restore, also under an earlier name. When another file is made, written or moved to the same path, the approved file has left the document, even when the text is the same. Restoring the whole document at an earlier revision can bring back a file from a path that several files have had; JoeDocs then cannot tell which one it was, and says that the approved file has left.
 
 **What a record proves.** A record with `created_by_user` was made by that signed-in user. A record with `created_by_key` proves only that the API key wrote an approver's name: JoeDocs cannot know who that was. Neither is protected against somebody who can change the server's own files and history.
+
+### Questions
+
+From 0.7.10, an agent can ask questions in a document that a person answers. A marker, an HTML comment right after the question, makes a question of the text beside it:
+
+```markdown
+- Which colour should the button be? <!-- ua:D-01 select:Red,Green,Blue default:Blue -->
+- Where should the count be shown? <!-- ua:D-02 select:"On the icon","In the menu",Nowhere required -->
+- How many days should reminders be kept? <!-- ua:D-03 type:number default:30 -->
+- Should we build phone reminders now? <!-- ua:D-04 yesno required -->
+- What have we forgotten? <!-- ua:D-05 -->
+```
+
+JoeDocs, Obsidian and GitHub hide the markers, so the document reads as before. `get_document` shows them.
+
+**What a marker says.** After `ua:` comes the question's ID, then any of these words, with spaces between:
+
+| Word | What it does |
+| --- | --- |
+| none, or `type:text` | The answer is a text |
+| `select:Red,Green` | The answer is one of these choices, or a text of the person's own |
+| `select-strict:Red,Green` | The answer is one of these choices and nothing else |
+| `yesno` | The answer is yes or no |
+| `type:number` | The answer is a number |
+| `default:Blue` | The answer that the agent suggests |
+| `required` | The question must be answered. It takes no `default`, so that nobody's silence becomes a decision |
+
+- **The ID** has up to 40 letters, digits, `-`, `_` and `.`. Each question of a file has its own. Do not give the ID of an old question to a new one.
+- **Choices** are written as in a CSV file: a comma between them, and double quotes around one that has a comma or a space. A double quote inside is written twice (`""`). A `|` is written `\|`, because a bare one ends a table's cell.
+- A marker can run over several lines, but not over an empty one.
+
+**Which text is the question.**
+
+| Where the marker stands | The question |
+| --- | --- |
+| In a paragraph, a list item, a heading or a table's cell | The text of that paragraph, item, heading or cell |
+| After another marker in the same line | The text between the two |
+| Alone in a table's cell | The other cells of the row, and the column's heading |
+| Before a text that ends with `<!-- /ua:D-06 -->` | All of that text, with its paragraphs, lists and tables. Use this for a question longer than one paragraph |
+
+A marker in code is an example and asks nothing. Only a document's files ask questions: a marker in a comment, or in a project's own files, does nothing.
+
+**Mistakes are refused.** Nobody sees a hidden marker, so JoeDocs tells the one who writes it. A write that adds a mistake is refused with `invalid_argument` and `field: "content"`, and writes nothing. The message gives the line, the marker, what is wrong and a correct example, and says how many more markers have a mistake:
+
+```text
+invalid content: line 3: <!-- ua:D-02 select:On the icon,Nowhere --> has the word "the", which JoeDocs does not know: a choice or a default with a space or a comma goes in double quotes. Write, for example: <!-- ua:D-02 select:"On the icon",Nowhere -->. Nothing was written
+```
+
+| Refused | |
+| --- | --- |
+| In the marker | No ID, or a wrong one; an ID that another question of the file has; an unknown word; a double quote that is not closed; `select` without choices; the same choice twice; two kinds of answer; two defaults; `required` with a default; a default that the question does not take |
+| Where it stands | No question beside it; inside a link, an image, raw HTML or another question; a closing marker without its question |
+| What other programs would show | A marker with an empty line in it, a bare `\|` in a table, a hyphen right before `-->`, or no `-->` at all |
+| Too much | More than 100 questions in a file, 50 choices, 200 characters in a choice, or 10,000 in a question |
+
+This holds for every write that brings a text: the MCP tools, the web editor and an upload. The line is counted in the text without its front matter. Only what the write adds or changes is checked, so a mistake that is already there never stops you from changing the rest. Bringing back what already was is not checked: a restore, the archive, moving or renaming a file, and rewriting links.
+
+### Answers
+
+From 0.7.10, a person who may comment on a document can answer its questions. Their answers to the questions of one file are a **set**. They are sent together, as one comment.
+
+**Before they are sent**, answers are the person's own. The server keeps them, so they are there in every browser that person signs in with, and nobody else sees them. When two browsers save an answer to the same question, the one that was given last counts; the [exact rule](admin-web-interface.md) is with the answers' routes. Unsent answers go when they are sent, when the document is archived and when the user is removed.
+
+**A set is sent** in one of two ways:
+
+- as **answers**, when every needed question is answered and every changed one was looked at again;
+- as **feedback**, with the rest left open. It must say something new: an answer, a comment, or a blank that takes something away, which is the agent's suggestion or an answer it accepted. Without any of these it is refused.
+
+The server sends what the person checked. If a question or an answer changed since, nothing is sent, and they check again.
+
+**Where a set stands:**
+
+| Status | Meaning | What can happen next |
+| --- | --- | --- |
+| `submitted` | Sent as answers | An agent accepts or returns it, or the person revokes it |
+| `feedback` | Sent as feedback | The same, or newer answers from the same person replace it |
+| `returned` | An agent asked something about it | The same as `submitted`; an agent can return it again with another question |
+| `accepted` | An agent works with it | The person answers what it left open, if anything needed is. Its answers stay until a question changes |
+| `outdated` | A question changed or was added since, or newer answers of the same person took its place | The person answers again |
+| `revoked` | The person took it back | The person answers again |
+
+- **Only an agent accepts or returns**, with an API key that may write to the project. **Only the person who sent a set revokes it.** Each is one commit. When both come at the same moment, one succeeds and the other is refused with `conflict`.
+- **Outdated is worked out, not stored.** A question is the same while its kind, its choices and its words are the same. Line breaks do not count. A link counts as the document or the file it leads to, so renaming or archiving that changes nothing. A link that gains or loses what it leads to does make another question: a document with its title is created later, or the file is renamed and the link is left as it was. What the link led to is taken from the page on which the person answered. A new `default` or `required` does not make another question. A question taken out of the document outdates nothing.
+- **Answers that were left open are answered later.** When an agent accepts feedback and a needed question in it has no answer of the person's, the person can still answer the questions without one, optional ones too. The accepted answers stay as they are: a change to one is refused with `conflict`. The rest goes as a second set. It also holds the accepted answers to the questions that the file still asks, and each names the comment in which it was accepted (`accepted_in`). The first set stays `accepted` until an agent accepts the second one, which then takes its place. If the person revokes the second set before that, the first one counts again.
+- An accept or a return deletes nothing that the person has not sent yet.
+- **The size limit** is `server.max_document_bytes`, less 1,024 bytes that are kept free for an accept and a revoke. A set over it is refused when the person sends it, and a return when the agent makes it, and nothing changes. An accept and a revoke are never refused for their size.
+- A set follows its file when that is renamed. When the file is archived or moves to another document, the set stays as it was.
+
+**When a question changes**, the person's next form opens with their last answers:
+
+| The question | The form shows |
+| --- | --- |
+| Is unchanged | Their answer |
+| Changed, and still takes their answer | Their answer, to look at again, with the question as it was |
+| Changed, and their choice is gone | Their answer under Other, to look at again |
+| Changed, and takes another kind of answer | Nothing filled in, with their old answer beside it |
+| Changed, and they had emptied its suggestion | Nothing filled in, to look at again. If the question no longer has a suggestion, there is nothing to look at |
+| Is new | The suggestion, or nothing |
+
+**What waits.** A question waits for an answer until a set that counts answers it: one that is not revoked, not removed and not replaced by the same person's newer one, and in which the question is unchanged. Feedback answers what it left out only when the question was not needed, and so do accepted answers. A second set, sent after an accepted one, counts as soon as it is sent.
+
+**The comment's file** holds the answers in its front matter, beside a text that people read. The signs that Markdown and Obsidian would read are escaped there in what the person typed, so `%%draft%%` is not hidden. The text says how things were when the set was sent. The Comments tab shows the answers themselves, and links to the questions where they are now. The front matter has:
+
+| Key | What it holds |
+| --- | --- |
+| `answered_file` | The file, by its path then; left out for the main file |
+| `answered_revision` | The document's revision then |
+| `answered_as` | `answers` or `feedback` |
+| `answered_role` | The person's role on the project then |
+| `answers` | A list with an entry for each question: `id`, `question` (its text), `kind`, `choices`, `links` (what its links led to), `required`, `suggestion`, `answer`, `confirmed` (false for a suggestion or an old answer that the person left as it was), `comment`, `previous` (their answer from before the question changed, not looked at yet; empty when they had emptied the suggestion), and `accepted_in` (the comment of the earlier set in which an agent accepted this answer) |
+| `accepted_at`, `accepted_by`, `accepted_by_key` | When it was accepted, by the key with which name and ID. The time has milliseconds, and is always later than that of the set accepted before it in the document |
+| `returned_at`, `returned_by`, `returned_by_key`, `returned_question` | The same for the last return, and what the agent asked |
+| `revoked_at`, `revoked_by` | When it was revoked, and by whom |
 
 ### Quick links
 
@@ -225,7 +340,7 @@ These are ordinary keys on the built-in list, but JoeDocs gives them a meaning, 
 
 | Key | Read by | Effect |
 | --- | --- | --- |
-| `attention` | Board, Overview, link map card | Non-empty text lights the document's card and shows the text, and lists the document under the Overview's Needs attention. Set it only while a person is needed, and remove it after (never write `false` or `""`). Main file only. |
+| `attention` | Board, Overview, link map card | Non-empty text lights the document's card and shows the text, and lists the document under the Overview's Needs attention. Set it only while a person is needed, and remove it after (never write `false` or `""`). Not needed for [questions](#questions), which light the card by themselves (0.7.10). Main file only. |
 | `approved_by`, `signed_off_by` | Approvals | A new name, written with an API key, is recorded as an [approval](#approvals) (0.7.9). |
 | `approval_requested` | Approvals, Board | Non-empty text asks a person to approve this file, on its main file or another one, and lights the document's card with the text (0.7.9). Answering it takes the key off. |
 | `implementation_status` | Board | On a plan, `in-progress`, `blocked`, `waiting-for-user` or `fixing` shows the building mark (on an `approved` or `in-progress` plan); `completed` or `in-review` shows the built mark (on a plan in `review`, 0.7.1). |
@@ -274,8 +389,9 @@ From 0.6.4, a front matter string value a client writes (and each string in a li
 | 17 | `0017_roles` (0.7.3) | roles for people: `role` on users (a global role, `admin`, `writer`, `reader` or `no_access`; `admin` for every existing user), `project_roles` (a user's role on one project, `admin`, `writer`, `comment_only`, `reader` or `no_access`, with when it was set and by whom), and `email` and `email_validated_on` on users, empty and unused until a later release |
 | 18 | `0018_file_created_key` (0.7.4) | `created_by_key` on files: the ID of the API key that created a file of a multi-file document, as the file's `created_by_key` key says; empty for a file from before 0.7.4, for one a person created, and for one whose creating commit has no `JoeDocs-File-Created-Key` trailer (JD-152, JD-154 MED-01) |
 | 19 | `0019_approvals` (0.7.9) | approvals: `last_approval_seq` on documents (the highest approval number given, 0 for none) and `approvals` (each record as its file says, with the note and the SHA-256 of the file), rebuilt by `reindex`. Approvals from before 0.7.9 are not added |
+| 20 | `0020_answers` (0.7.10) | questions and answers: `questions` (each question of each live file), `answer_sets` (each set of answers as its comment's file says) and `last_answers_seq` on documents (how many times answers were sent or revoked), rebuilt by `reindex`; and `unsent_answers`, what each person answered and has not sent, which is nowhere else. No document asked questions before 0.7.10, so the upgrade does not rebuild the index |
 
-The index (documents, files, revisions, search, comments, approvals and links in text) is rebuilt from the history whenever it was built by a build with another index layout: 0.4.0 and 0.7.2 change the layout, so the first `serve` of each runs `reindex` once, before the server listens.
+The index (documents, files, revisions, search, comments, approvals, questions, sent answers and links in text) is rebuilt from the history whenever it was built by a build with another index layout: 0.4.0 and 0.7.2 change the layout, so the first `serve` of each runs `reindex` once, before the server listens.
 
 Only SHA-256 hashes of API keys, admin tokens, device credentials, session tokens and setup tickets are stored, and only Argon2id hashes of passwords. Text typed as a user name in a failed sign-in is not stored. TOTP secrets are stored as they are, because checking a code needs them, so the state directory is kept private: `init` creates it with mode `0700`, and the database and its `-wal` and `-shm` files are `0600`. Every start (and `init`) tightens a state directory or database that group or other can read, logging each change; if it cannot (for example, the files belong to another account), it logs the `chmod` to run and carries on. The vault keeps its own permissions.
 
@@ -290,7 +406,7 @@ Only SHA-256 hashes of API keys, admin tokens, device credentials, session token
 | `state/history.git/` | The history repository. |
 | `content/` | Every regular file and directory of the vault, including `INDEX.md` files and dot folders such as `.obsidian`. Symlinks are left out and reported. |
 
-The lock file is not included. The snapshot is taken under the write lock, so it never holds half of a change, and is staged in a `0700` directory inside the state directory before it is compressed. `joedocs backup --restore` reads the same format and creates the state directory `0700`.
+Answers that a person has not sent yet are in the database only, so a backup has them and the vault does not. The lock file is not included. The snapshot is taken under the write lock, so it never holds half of a change, and is staged in a `0700` directory inside the state directory before it is compressed. `joedocs backup --restore` reads the same format and creates the state directory `0700`.
 
 ### History
 
@@ -309,7 +425,7 @@ Actions are `create`, `update`, `edit`, `append`, `front_matter`, `rename`, `mov
 
 A **key rename** (`front-matter rename`, 0.7.0) is one commit, with the subject "Rename front matter key OLD to NEW in project P" and the client trailer, that adds `JoeDocs-Key-Renamed: <ID> <revision>` for each document it changed, each of which gets one `front_matter` revision with that summary; the commit's paths under a multi-file document's folder are its files. **Converting every single-file document** (`document convert --all`, or `serve` at the upgrade to 0.7.0) is one commit, "Convert N single-file documents to multi-file", with the client trailer and, for each document, `JoeDocs-Converted: <ID> <revision>` followed by `JoeDocs-Converted-Path: <the main file's new path>`; each document gets one `convert` revision with that summary. `reindex` from 0.7.0 replays both; an older `reindex` refuses them as a newer JoeDocs's. A **key fix** (`front-matter check --fix`, 0.7.1) is one commit per project, with the subject "Fix front matter keys in project P" and the client trailer, that adds `JoeDocs-Keys-Fixed: <ID> <revision>` for each document it changed, each of which gets one `front_matter` revision with that summary, as a key rename does. `reindex` from 0.7.1 replays it; 0.7.0's refuses it as a newer JoeDocs's. From 0.7.1, every commit that stamps a document's [approval provenance](#front-matter) (its creation, and every write that changes its main file's `status`: an update, a front matter change, a restore, the web interface's Change status) adds `JoeDocs-Status-Changed: <ID>`. `reindex` takes `status_changed_at` and `status_changed_by` from the main file at the document's latest revision whose commit has that trailer, and leaves them empty when none has, whatever the file holds, so a same-named key from before 0.7.1 is never taken for provenance; a trailer naming another document than the commit's is refused. 0.7.0's `reindex` refuses such a history as a newer JoeDocs's.
 
-A **comment** (0.7.2) is one commit per change, with no document revision, authored by the key's or user's name: adding one has the subject "Comment JD-89-12 on JD-89", with the trailers `JoeDocs-Comment: JD-89-12`, `JoeDocs-Comment-Action: add` and the client trailer, and no `JoeDocs-Document` or `JoeDocs-Revision`. An edit is "Edit comment JD-89-12" (action `edit`), a removal "Remove comment JD-89-12: <reason>" (action `remove`, deleting the file) and a restore "Restore comment JD-89-12" (action `restore`, adding it back as it was), each with the same trailers. `git log --grep 'JoeDocs-Comment: JD-89-'` finds a document's comments. 0.7.1 refuses a history with these trailers as a newer JoeDocs's.
+A **comment** (0.7.2) is one commit per change, with no document revision, authored by the key's or user's name: adding one has the subject "Comment JD-89-12 on JD-89", with the trailers `JoeDocs-Comment: JD-89-12`, `JoeDocs-Comment-Action: add` and the client trailer, and no `JoeDocs-Document` or `JoeDocs-Revision`. An edit is "Edit comment JD-89-12" (action `edit`), a removal "Remove comment JD-89-12: <reason>" (action `remove`, deleting the file) and a restore "Restore comment JD-89-12" (action `restore`, adding it back as it was), each with the same trailers. From 0.7.10, answers to questions are added like any comment, and what happens to them is one commit each: "Accepted the answers in JD-89-12" (action `accept`), "Returned ..." (`return`) and "Revoked ..." (`revoke`). 0.7.9's `reindex` refuses these three actions. `git log --grep 'JoeDocs-Comment: JD-89-'` finds a document's comments. 0.7.1 refuses a history with these trailers as a newer JoeDocs's.
 
 An **approval** (0.7.9) is one commit too, with no document revision, that adds one file: "Approve JD-42 revision 7 (JD-42-A3)", with the file's path after the document's ID when it is not the main file, and ", recorded by an API key" when a key made it. A withdrawal is "Withdraw JD-42-A3 (JD-42-A4)". Both have the trailer `JoeDocs-Approval: JD-42-A3`, naming the record, and the client trailer. `git log --grep 'JoeDocs-Approval: JD-42-'` finds a document's records. 0.7.8 refuses a history with this trailer as a newer JoeDocs's.
 

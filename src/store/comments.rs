@@ -11,6 +11,9 @@
 use std::fmt;
 use std::str::FromStr;
 
+use serde_json::Value;
+
+use super::answers::NewSet;
 use super::documents::{live_row, parse_id, sha256};
 use super::journal::Journal;
 use super::{Actor, Error, Role, Store, begin_write};
@@ -40,9 +43,20 @@ pub(super) const ANSWERED_FILE: &str = "answered_file";
 /// then, `admin` or `writer` (JD-173 AMD01-REQ-07).
 pub(super) const ANSWERED_ROLE: &str = "answered_role";
 
+/// The key saying which revision of the document a set of answers was given
+/// to (JD-179 D-09).
+pub(super) const ANSWERED_REVISION: &str = "answered_revision";
+
+/// The key saying whether they were sent as `answers` or as `feedback`.
+pub(super) const ANSWERED_AS: &str = "answered_as";
+
+/// The key holding them: each question as it was asked, and what was said
+/// to it.
+pub(super) const ANSWERS: &str = "answers";
+
 /// The front matter keys of a comment file, all written by the server, in
 /// the order they are written (D-02).
-pub const COMMENT_KEYS: [&str; 15] = [
+pub const COMMENT_KEYS: [&str; 27] = [
     "id",
     "document",
     "comment",
@@ -55,7 +69,19 @@ pub const COMMENT_KEYS: [&str; 15] = [
     RESOLVED_ATTENTION,
     ANSWERED_REQUEST,
     ANSWERED_FILE,
+    ANSWERED_REVISION,
+    ANSWERED_AS,
     ANSWERED_ROLE,
+    ANSWERS,
+    "returned_at",
+    "returned_by",
+    "returned_by_key",
+    "returned_question",
+    "accepted_at",
+    "accepted_by",
+    "accepted_by_key",
+    "revoked_at",
+    "revoked_by",
     "edited_at",
     "edited_by",
 ];
@@ -64,7 +90,7 @@ pub const COMMENT_KEYS: [&str; 15] = [
 pub(super) const COMMENT_TRAILER: &str = "JoeDocs-Comment";
 
 /// The trailer saying what the commit did to it: `add`, `edit`, `remove`
-/// or `restore`.
+/// or `restore`, and `accept`, `return` or `revoke` for a set of answers.
 pub(super) const COMMENT_ACTION_TRAILER: &str = "JoeDocs-Comment-Action";
 
 const CLIENT_TRAILER: &str = "JoeDocs-Client";
@@ -155,21 +181,22 @@ pub(super) enum Answers<'a> {
         /// What the person who answers is on the project now.
         role: Role,
     },
+    /// The questions of a file (JD-179 D-09).
+    Set(NewSet<'a>),
 }
 
 impl Answers<'_> {
     /// The front matter keys that say so.
-    fn keys(self) -> Vec<(&'static str, String)> {
-        match self {
+    fn keys(self) -> Result<Vec<(&'static str, Value)>, Error> {
+        Ok(match self {
             Self::Nothing => Vec::new(),
-            Self::Attention(flag) => vec![(RESOLVED_ATTENTION, flag.to_owned())],
-            Self::Request { text, file, role } => {
-                std::iter::once((ANSWERED_REQUEST, text.to_owned()))
-                    .chain(file.map(|file| (ANSWERED_FILE, file.to_owned())))
-                    .chain([(ANSWERED_ROLE, role.as_str().to_owned())])
-                    .collect()
-            }
-        }
+            Self::Attention(flag) => vec![(RESOLVED_ATTENTION, flag.into())],
+            Self::Request { text, file, role } => std::iter::once((ANSWERED_REQUEST, text.into()))
+                .chain(file.map(|file| (ANSWERED_FILE, file.into())))
+                .chain([(ANSWERED_ROLE, role.as_str().into())])
+                .collect(),
+            Self::Set(set) => set.keys()?,
+        })
     }
 }
 
@@ -241,17 +268,15 @@ impl Store {
         let at = self.clock.now();
         let created = crate::clock::format_timestamp(at);
         let mut fields = new_fields(actor, &comment_id, number, reply_to.as_ref(), &created);
-        for (key, value) in answers.keys() {
-            fields.insert(key.to_owned(), value.into());
+        for (key, value) in answers.keys()? {
+            fields.insert(key.to_owned(), value);
         }
         let text = render_comment(&fields, request.content)?;
-        let size = text.len() as u64;
-        if size > self.settings.max_document_bytes {
-            return Err(Error::TooLarge {
-                size,
-                limit: self.settings.max_document_bytes,
-            });
-        }
+        check_size(
+            &text,
+            self.settings.max_document_bytes,
+            matches!(answers, Answers::Set(_)),
+        )?;
         let path = comment_path(&row, number);
         let full = self.paths.home.join(&path);
         if full.exists() {
@@ -298,6 +323,9 @@ impl Store {
             },
         )?;
         db::index_comment(&tx, row_id, request.content)?;
+        if let Answers::Set(set) = answers {
+            set.insert(&tx, &row.id, row_id)?;
+        }
         db::set_history_head(&tx, &commit_id)?;
         tx.commit()?;
         Ok(AddedComment {
@@ -464,6 +492,28 @@ pub(super) fn comment_message(
 /// The vault path of comment `number` of `row`.
 pub(super) fn comment_path(row: &DocumentRow, number: u64) -> String {
     super::files::vault_path(row, &format!("{COMMENTS_DIR}/{number}"))
+}
+
+/// How many bytes an accept and a revoke may add to a comment that holds
+/// answers.
+const ROOM: u64 = 1024;
+
+/// Refuses a comment file of more than `max` bytes. One that `holds_answers`
+/// leaves room for what an agent and the person still do with them, so that
+/// neither is ever refused for its size (JD-179 AMD01-D-10).
+pub(super) fn check_size(text: &str, max: u64, holds_answers: bool) -> Result<(), Error> {
+    let size = text.len() as u64;
+    let with_room = max.saturating_sub(ROOM);
+    if holds_answers && size > with_room {
+        return Err(Error::AnswersTooLarge {
+            size,
+            limit: with_room,
+        });
+    }
+    if size > max {
+        return Err(Error::TooLarge { size, limit: max });
+    }
+    Ok(())
 }
 
 /// A comment file: `---`, `fields`, `---`, then `body` as given.

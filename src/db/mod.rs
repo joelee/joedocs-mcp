@@ -7,6 +7,7 @@
 //! `docs/plan.md` section 10.
 
 mod admin;
+mod answers;
 mod approvals;
 mod comments;
 mod documents;
@@ -28,6 +29,13 @@ pub use admin::{
     find_admin_token_by_name, find_session, insert_admin_token, insert_session, list_admin_tokens,
     record_failed_login, record_login, revoke_admin_token, revoke_session, touch_session,
 };
+pub use answers::{
+    AnswerSet, AnswerSetRow, Asked, Given, QuestionRow, SentAnswer, Signed, UnsentRow,
+    answer_sets_of, clear_unsent_of_document, clear_unsent_of_user, documents_with_questions,
+    index_questions, insert_answer_set, is_answer_set, last_answers_seq, questions_of,
+    save_answer_set, set_answers, set_last_answers_seq, set_unsent_answers, unindex_file_questions,
+    unindex_main_questions, unsent_answers,
+};
 pub use approvals::{
     ApprovalAction, ApprovalKind, ApprovalRow, document_approvals, insert_approval,
     last_approval_seq, set_last_approval_seq,
@@ -38,9 +46,10 @@ pub use comments::{
 };
 pub use documents::{
     DocumentRow, ListAcrossQuery, ListQuery, RevisionRow, Sort, archived_documents,
-    document_counts, find_by_title, find_files, get_document, get_revision, insert_document,
-    insert_revision, last_change_at, list_documents, list_documents_across, list_revisions,
-    live_documents, live_documents_in, path_taken, revisions_by_action, save_document,
+    document_counts, find_archived_by_title, find_by_title, find_files, get_document, get_revision,
+    insert_document, insert_revision, last_change_at, list_documents, list_documents_across,
+    list_revisions, live_documents, live_documents_in, path_taken, revisions_by_action,
+    save_document,
 };
 pub use files::{
     FileChange, FileRow, RevisionFileRow, count_live_files, file_by_id, files_of, find_live_file,
@@ -117,6 +126,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0017_roles.sql"),
     include_str!("migrations/0018_file_created_key.sql"),
     include_str!("migrations/0019_approvals.sql"),
+    include_str!("migrations/0020_answers.sql"),
 ];
 
 /// The schema version this build expects.
@@ -676,7 +686,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 19);
+        assert_eq!(SCHEMA_VERSION, 20);
         assert_eq!(find_key_by_name(&conn, "laptop").unwrap().unwrap().id, "k1");
         assert_eq!(
             find_admin_token_by_name(&conn, "ops").unwrap().unwrap().id,
@@ -889,6 +899,10 @@ mod tests {
         // Nor any approval number, since 0.7.9 (JD-173).
         assert_eq!(last_approval_seq(&conn, "JD-1").unwrap(), 0);
         assert_eq!(document_approvals(&conn, "JD-1").unwrap(), []);
+        // Nor any question or answer, since 0.7.10 (JD-179).
+        assert_eq!(last_answers_seq(&conn, "JD-1").unwrap(), 0);
+        assert_eq!(questions_of(&conn, "JD-1").unwrap(), []);
+        assert_eq!(answer_sets_of(&conn, "JD-1").unwrap(), []);
         let row = get_document(&conn, "JD-1").unwrap().unwrap();
         assert_eq!((row.status.as_str(), row.revision), ("approved", 3));
     }
@@ -924,7 +938,7 @@ mod tests {
         let version: usize = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!((version, SCHEMA_VERSION), (19, 19));
+        assert_eq!((version, SCHEMA_VERSION), (20, 20));
         let files = live_files(&conn, "JD-1").unwrap();
         assert_eq!(files.len(), 1);
         assert_eq!(

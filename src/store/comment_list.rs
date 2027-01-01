@@ -1,5 +1,6 @@
 //! Listing a document's comments, a page at a time (JD-137 D-08).
 
+use super::answer_status::{DocumentAnswers, StandingSet};
 use super::comment_changes::read_comment;
 use super::comments::{
     ANSWERED_FILE, ANSWERED_REQUEST, ANSWERED_ROLE, RESOLVED_ATTENTION, comment_path,
@@ -48,6 +49,10 @@ pub struct ListedComment {
     /// The role on the project, when they sent it, of the person whose
     /// feedback it is: `admin` or `writer`.
     pub answered_role: Option<String>,
+    /// The answers it holds and where they stand (JD-179 D-16), on a live
+    /// comment that holds some. What the server recorded, never what a
+    /// comment's text says.
+    pub answers: Option<StandingSet>,
 }
 
 /// One page of a document's comments.
@@ -60,6 +65,8 @@ pub struct CommentPage {
     /// The highest comment number the document has given, removed
     /// comments included.
     pub last_comment: u64,
+    /// How many times answers were sent or revoked.
+    pub last_answers: u64,
     /// `start` for the next page, if there is one.
     pub next_start: Option<u64>,
 }
@@ -121,6 +128,12 @@ impl Store {
             .filter(|comment| comment.number > request.since)
             .collect();
         let (newer, next_start) = page.of(newer);
+        let last_answers = db::last_answers_seq(&self.conn, &row.id)?;
+        let sets = if last_answers == 0 || newer.is_empty() {
+            None
+        } else {
+            Some(DocumentAnswers::of(self, row.clone())?)
+        };
         let comments = newer
             .into_iter()
             .map(|comment| {
@@ -136,20 +149,28 @@ impl Store {
                     let value = fields.get(key).and_then(serde_json::Value::as_str);
                     value.map(str::to_owned)
                 };
+                let answers = match &sets {
+                    Some(sets) => sets.standing_of(comment.number)?,
+                    None => None,
+                };
+                // The keys of a request's feedback are a set's too.
+                let feedback = |key| text(key).filter(|_| answers.is_none());
                 Ok(ListedComment {
                     id: format!("{}-{}", row.id, comment.number),
                     reply_to: comment.reply_to.map(|n| format!("{}-{n}", row.id)),
                     content,
                     resolved_attention: text(RESOLVED_ATTENTION),
                     answered_request: text(ANSWERED_REQUEST),
-                    answered_file: text(ANSWERED_FILE),
-                    answered_role: text(ANSWERED_ROLE),
+                    answered_file: feedback(ANSWERED_FILE),
+                    answered_role: feedback(ANSWERED_ROLE),
+                    answers,
                     row: comment,
                 })
             })
             .collect::<Result<_, Error>>()?;
         Ok(CommentPage {
             last_comment: db::last_comment_seq(&self.conn, &row.id)?,
+            last_answers,
             document_id: row.id,
             comments,
             next_start,
