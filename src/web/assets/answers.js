@@ -236,7 +236,8 @@
     unsaved.set(id, {
       ...(answered || before?.answer !== undefined ? { answer: valueOf(form) } : {}),
       comment: commentOf(form),
-      at: Math.round(Date.now() + ahead),
+      // Later than the one it replaces, which another tab may have kept.
+      at: Math.max(Math.round(Date.now() + ahead), (before?.at ?? 0) + 1),
       file,
       revision,
       links,
@@ -255,18 +256,19 @@
   };
 
   // --- The server's clock -------------------------------------------------
-  // How far it is ahead of this device's, in milliseconds. Each reply says
-  // what it showed. The reply was on its way after that, so the largest
-  // difference is the closest one; the first is that of the page itself.
+  // How far it is ahead of this device's, in milliseconds. Each reply, and
+  // each new revision, says what it showed. It was on its way after that, so
+  // the largest difference is the closest one; the first is that of the page
+  // itself.
   // An answer is so dated too early by as long as that reply took, but not
   // earlier than what the page showed, which it therefore replaces (unless
   // the clock was set back in between). Only one given at almost the same
   // moment in another window, and shown in neither, can win although older.
   const [visit] = performance.getEntriesByType("navigation");
   let ahead = Number(parts.dataset.now) - performance.timeOrigin - visit.responseStart;
-  const learn = (shown, asked) => {
-    // It showed this no sooner than it was asked. When that cannot be, this
-    // device's clock was set since.
+  const learn = (shown, asked = 0) => {
+    // It showed this no sooner than it was asked, when that is known. When
+    // that cannot be, this device's clock was set since.
     const isSet = shown - asked < ahead;
     const least = shown - Date.now();
     ahead = isSet ? least : Math.max(ahead, least);
@@ -1021,6 +1023,11 @@
     const next = event.detail?.page;
     if (!next) {
       return;
+    }
+    const now = next.querySelector("[data-ua-parts]")?.dataset.now;
+    if (now) {
+      // Before it is shown: an answer given from then on is later.
+      learn(Number(now));
     }
     const lostFocus = held && !held.isConnected && document.activeElement === document.body ? held : null;
     place(next, { swapped: true });

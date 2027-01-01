@@ -3,7 +3,9 @@
 //! browser and the next, with the connection gone, and while the document
 //! changes.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -1287,25 +1289,24 @@ async fn held_saves(page: &Page) -> TestResult<()> {
     Ok(())
 }
 
-/// How late the replies of [`late_replies`] arrive.
-const LATE: std::time::Duration = std::time::Duration::from_secs(2);
-
 /// An address that leads to the page's server. What the browser asks gets
-/// there at once, and everything it gets back, pages too, is [`LATE`].
-async fn late_replies(page: &Page) -> TestResult<String> {
+/// there at once, and everything it gets back, pages too, arrives `late`
+/// milliseconds after the server sent it.
+async fn late_replies(page: &Page, late: &Arc<AtomicU64>) -> TestResult<String> {
     let to = page.server.base.trim_start_matches("http://").to_owned();
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}", listener.local_addr()?);
+    let late = Arc::clone(late);
     tokio::spawn(async move {
         while let Ok((browser, _)) = listener.accept().await {
-            let to = to.clone();
-            tokio::spawn(async move { relay_late(browser, &to).await });
+            let (to, late) = (to.clone(), Arc::clone(&late));
+            tokio::spawn(async move { relay_late(browser, &to, late).await });
         }
     });
     Ok(base)
 }
 
-async fn relay_late(browser: TcpStream, to: &str) -> std::io::Result<()> {
+async fn relay_late(browser: TcpStream, to: &str, late: Arc<AtomicU64>) -> std::io::Result<()> {
     let (mut asks, mut shows) = browser.into_split();
     let (mut replies, mut server) = TcpStream::connect(to).await?.into_split();
     tokio::spawn(async move {
@@ -1316,7 +1317,8 @@ async fn relay_late(browser: TcpStream, to: &str) -> std::io::Result<()> {
     tokio::spawn(async move {
         let mut bytes = vec![0; 16 * 1024];
         while let Ok(n @ 1..) = replies.read(&mut bytes).await {
-            let due = tokio::time::Instant::now() + LATE;
+            let late = Duration::from_millis(late.load(Ordering::SeqCst));
+            let due = tokio::time::Instant::now() + late;
             if later.send((due, bytes[..n].to_vec())).is_err() {
                 break;
             }
@@ -1329,6 +1331,9 @@ async fn relay_late(browser: TcpStream, to: &str) -> std::io::Result<()> {
     shows.shutdown().await
 }
 
+/// Whether the page and its scripts are there.
+const READY: &str = "return document.readyState === 'complete' && document.documentElement.classList.contains('js');";
+
 /// JD-179 AMD02-AC-07: an answer replaces the one its page showed, although
 /// every reply arrives two seconds late and the page so takes the server's
 /// clock to be two seconds behind. Another window's answer is shown by the
@@ -1337,12 +1342,12 @@ async fn an_answer_replaces_the_one_shown(page: &Page) -> TestResult<()> {
     let s = &page.session;
     sign_in_as_a_user(page).await?;
     let id = page.server.new_document("Asks", TWO).await?;
-    let slow = format!("{}/admin/documents/{id}", late_replies(page).await?);
-    let ready = "return document.readyState === 'complete' && document.documentElement.classList.contains('js');";
+    let late = Arc::new(AtomicU64::new(2000));
+    let slow = format!("{}/admin/documents/{id}", late_replies(page, &late).await?);
     let d1 = ".markdown [data-ua=\"D-1\"]";
     // Its scripts are in the browser's cache from here on.
     s.goto(&slow).await?;
-    s.wait_for("the slow page", ready, WAIT).await?;
+    s.wait_for("the slow page", READY, WAIT).await?;
     let late = "const [visit] = performance.getEntriesByType('navigation'); return visit.responseStart - visit.requestStart;";
     let took = page.number(late).await?;
     ensure(took >= 1900.0, || format!("a page took {took} ms"))?;
@@ -1359,7 +1364,7 @@ async fn an_answer_replaces_the_one_shown(page: &Page) -> TestResult<()> {
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         if loads {
             s.goto(&slow).await?;
-            s.wait_for("the slow page again", ready, WAIT).await?;
+            s.wait_for("the slow page again", READY, WAIT).await?;
         } else {
             s.run("window.dispatchEvent(new Event('focus'));", &[])
                 .await?;
@@ -1385,6 +1390,102 @@ async fn an_answer_replaces_the_one_shown(page: &Page) -> TestResult<()> {
     }
     open_document(page, &id).await?;
     wait_words(s, d1, "✓ Green").await
+}
+
+/// Holds every form the page reads by itself until `window.joedocsGo()`.
+/// `window.joedocsRed()` saves Red for `D-1` as another window does.
+const HOLD_READS: &str = "
+const real = window.fetch;
+const held = [];
+let hold = true;
+window.joedocsHeld = () => held.length;
+window.joedocsGo = () => { hold = false; held.forEach((go) => go()); };
+window.fetch = async (...args) => {
+  if (hold && args[1]?.method === 'GET') { await new Promise((go) => held.push(go)); }
+  return real(...args);
+};
+window.joedocsRed = () => {
+  const { csrf, document: id, base, revision } = document.querySelector('[data-ua-parts]').dataset;
+  const answers = JSON.stringify([{ question: 'D-1', answer: 'Red', comment: '', at: Date.now() }]);
+  return real(`/admin/documents/${id}/answers`, { method: 'POST', body: new URLSearchParams({ csrf, file: '', revision, base, answers }) }).then((reply) => reply.status);
+};";
+
+/// JD-179 AMD03-AC-01: an answer replaces the one that a live update showed,
+/// before the page has read the form by itself, although the page arrived
+/// late and so takes the server's clock to be far behind.
+async fn an_answer_replaces_the_one_an_update_showed(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    sign_in_as_a_user(page).await?;
+    let late = Arc::new(AtomicU64::new(0));
+    let base = late_replies(page, &late).await?;
+    let d1 = ".markdown [data-ua=\"D-1\"]";
+    for ms in [0, 5000] {
+        let id = page.server.new_document("Asks", TWO).await?;
+        late.store(ms, Ordering::SeqCst);
+        s.goto(&format!("{base}/admin/documents/{id}")).await?;
+        s.wait_for("the page", READY, WAIT).await?;
+        s.run(HOLD_READS, &[]).await?;
+        late.store(0, Ordering::SeqCst);
+        // What it asked as it loaded is still late.
+        tokio::time::sleep(Duration::from_millis(ms + 500)).await;
+        let red = s.run("return window.joedocsRed();", &[]).await?;
+        ensure(red == json!(200), || format!("the other window: {red}"))?;
+        let more = format!("More.\n\n{TWO}");
+        page.server.update_document(&id, 1, &more).await?;
+        wait_words(s, d1, "✓ Red").await?;
+        s.wait_for("its own read", "return window.joedocsHeld() > 0;", WAIT)
+            .await?;
+        s.run(
+            "document.querySelector('[data-ua-form=\"D-1\"] [value=Green]').click();",
+            &[],
+        )
+        .await?;
+        wait_words(s, d1, "✓ Green").await?;
+        s.run("window.joedocsGo();", &[]).await?;
+        wait_saved(s).await?;
+        open_document(page, &id).await?;
+        let says = words(s, d1).await?;
+        ensure(says == "✓ Green", || {
+            format!("the page {ms} ms late: D-1 says {says:?}")
+        })?;
+    }
+    Ok(())
+}
+
+/// The same for an answer that the page found in this browser, where
+/// another tab kept it while this page was on its way.
+async fn an_answer_replaces_the_one_another_tab_kept(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    sign_in_as_a_user(page).await?;
+    let late = Arc::new(AtomicU64::new(0));
+    let base = late_replies(page, &late).await?;
+    let id = page.server.new_document("Asks", TWO).await?;
+    let slow = format!("{base}/admin/documents/{id}");
+    s.goto(&slow).await?;
+    s.wait_for("the page", READY, WAIT).await?;
+    late.store(5000, Ordering::SeqCst);
+    // What the other tab keeps four seconds from now, by the right time.
+    s.run(
+        "const { user, document: id, fileId, base, file, revision } = document.querySelector('[data-ua-parts]').dataset;
+         const red = { answer: 'Red', comment: '', at: Date.now() + 4000, file, revision };
+         localStorage.setItem(`joedocs-answers:${user}:${id}:${fileId}`, JSON.stringify({ base, answers: [['D-1', red]] }));",
+        &[],
+    )
+    .await?;
+    s.goto(&slow).await?;
+    s.wait_for("the slow page", READY, WAIT).await?;
+    let d1 = ".markdown [data-ua=\"D-1\"]";
+    wait_words(s, d1, "✓ Red").await?;
+    s.run(
+        "document.querySelector('[data-ua-form=\"D-1\"] [value=Green]').click();",
+        &[],
+    )
+    .await?;
+    wait_words(s, d1, "✓ Green").await?;
+    wait_saved(s).await?;
+    open_document(page, &id).await?;
+    let says = words(s, d1).await?;
+    ensure(says == "✓ Green", || format!("D-1 says {says:?}"))
 }
 
 /// JD-179 AMD01-REQ-12: names that mean something else in a script's
@@ -1851,6 +1952,18 @@ in_both!(
     firefox_an_answer_replaces_the_one_shown,
     "answers-late",
     an_answer_replaces_the_one_shown
+);
+in_both!(
+    chrome_an_answer_replaces_the_one_an_update_showed,
+    firefox_an_answer_replaces_the_one_an_update_showed,
+    "answers-late-update",
+    an_answer_replaces_the_one_an_update_showed
+);
+in_both!(
+    chrome_an_answer_replaces_the_one_another_tab_kept,
+    firefox_an_answer_replaces_the_one_another_tab_kept,
+    "answers-late-tab",
+    an_answer_replaces_the_one_another_tab_kept
 );
 in_both!(
     chrome_a_changed_question_is_left_unanswered,
