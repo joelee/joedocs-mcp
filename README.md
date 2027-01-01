@@ -265,6 +265,7 @@ Not yet placed:
 - Other ways to install: an Arch Linux AUR package `joedocs-bin`, and a homebrew-core formula.
 - Comments on a selected passage of a document's page.
 - A mark on a document's page while an agent is following it.
+- Answering the optional questions that were still open when an agent accepted your feedback.
 - A document graph agents can query, for example "what depends on JD-12" (an idea to explore first).
 - A customisable Overview, with panels each user can show or hide and drag into place: parked until usability testing with people.
 - From the design plan's "Later" list: per-type templates, documents as MCP resources, embedding search, attachments, secret scanning on write.
