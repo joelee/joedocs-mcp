@@ -191,7 +191,7 @@ The server sends what the person checked. If a question or an answer changed sin
 | Changed, and still takes their answer | Their answer, to look at again, with the question as it was |
 | Changed, and their choice is gone | Their answer under Other, to look at again |
 | Changed, and takes another kind of answer | Nothing filled in, with their old answer beside it |
-| Changed, and they had emptied its suggestion | Nothing filled in, to look at again. When no suggestion is left, just nothing |
+| Changed, and they had emptied its suggestion | Nothing filled in, to look at again. If the question no longer has a suggestion, there is nothing to look at |
 | Is new | The suggestion, or nothing |
 
 **What waits.** A question waits for an answer until a set that counts answers it: one that is not revoked, not removed and not replaced by the same person's newer one, and in which the question is unchanged. Feedback answers what it left out only when the question was not needed, and so do accepted answers. A second set, sent after an accepted one, counts as soon as it is sent.
