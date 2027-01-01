@@ -1304,6 +1304,143 @@ fn a_link_that_changes_after_the_check_stops_the_sending() {
     }
 }
 
+/// A link of JD-1 by a name that finds nothing in the archive, and the
+/// document or file that it leads to.
+type Named = (&'static str, &'static str, Option<&'static str>);
+
+const NAMED: [Named; 4] = [
+    ("[[one]]", "JD-1", Some("items/one")),
+    ("[[The other]]", "JD-2", None),
+    ("((JD-2/AMD01))", "JD-2", Some("amendments/01-fix")),
+    // wendy may not see this one.
+    ("((SC-1/AMD01))", "SC-1", Some("amendments/01-fix")),
+];
+
+/// JD-1 asks D-05, which links to each of [`NAMED`] as `link` says, and
+/// `wendy` answered all that is needed.
+fn answered_by_name(link: &str) -> Fixture {
+    let mut fx = asking();
+    fx.store
+        .add_project("secret", "SC", Some("Secret"))
+        .unwrap();
+    fx.store
+        .set_project_role("alice", "secret", "wendy", Some(Role::NoAccess))
+        .unwrap();
+    called(&mut fx, "Other", "joedocs", "The other");
+    called(&mut fx, "Hidden", "secret", "The hidden one");
+    for (_, id, file) in NAMED {
+        if let Some(file) = file {
+            add_file(&mut fx, id, file, "Text\n");
+        }
+    }
+    edit(&mut fx, BUILD, &format!("Follow {link}? <!-- ua:D-05 -->"));
+    let given = [("D-02", "On the icon"), ("D-05", "Yes")];
+    answer(&mut fx, "wendy", &given);
+    fx
+}
+
+/// Makes a document that is also called `alias`.
+fn called(fx: &mut Fixture, title: &str, project: &str, alias: &str) {
+    let front_matter = json!({"planner_model": "unknown", "aliases": [alias]});
+    let new = NewDocument {
+        project: project.into(),
+        multifile: true,
+        front_matter: fields(front_matter),
+        ..new_doc(title)
+    };
+    fx.store.create(&actor(), new).unwrap();
+}
+
+fn put_away(fx: &mut Fixture, (_, id, file): Named) {
+    match file {
+        Some(file) => drop(fx.store.archive_file(&actor(), id, file, None, None)),
+        None => drop(fx.store.archive(&actor(), id, "over")),
+    }
+}
+
+/// JD-179 AMD03-AC-05: what an answer's links led to is known, also when it
+/// went to the archive and the name does not find it there.
+#[test]
+fn a_target_known_by_a_short_name_is_not_forgotten() {
+    for named in NAMED {
+        let (link, id, file) = named;
+        let mut fx = answered_by_name(link);
+        let (checked, at) = (form(&fx, "wendy"), page(&fx, None));
+        let links = |form: &AnswerForm| {
+            let asked = form.questions.iter().find(|q| q.question.id == "D-05");
+            asked.unwrap().links.clone()
+        };
+        let there = fx.store.document_info(id).unwrap().revision;
+        put_away(&mut fx, named);
+        let now = form(&fx, "wendy");
+        assert_eq!(links(&now), links(&checked), "{link}");
+        assert_eq!(
+            links(&now) == [""],
+            id == "SC-1",
+            "{link}: {:?}",
+            links(&now)
+        );
+        // A page that is open now can save the same answer again.
+        let again = [given_on(&now, "D-05", "Yes")];
+        let again = save_on(&mut fx, "wendy", at, &again).unwrap();
+        assert_eq!(shown(&again, "D-05").from, AnswerFrom::Own, "{link}");
+
+        let by = person(&fx, "wendy");
+        let request = SendAnswers {
+            page: at,
+            state: &checked.state,
+            feedback: false,
+        };
+        let sent = fx.store.send_answers(&by, &request);
+        let sent = sent.unwrap_or_else(|error| panic!("{link}: {error}"));
+        accept(&mut fx, &sent.comment_id).unwrap();
+        let is = |fx: &Fixture, wanted: AnswerStatus, why: &str| {
+            assert_eq!(status(fx, &sent.comment_id), wanted, "{link}: {why}");
+        };
+        is(&fx, AnswerStatus::Accepted, "in the archive");
+        read_back(&mut fx);
+        match file {
+            Some(file) => {
+                let back = fx.store.restore_file(&actor(), id, file, there);
+                back.unwrap();
+            }
+            None => drop(fx.store.unarchive(&actor(), id).unwrap()),
+        }
+        is(&fx, AnswerStatus::Accepted, "back");
+    }
+}
+
+/// Something else under that name makes another question, as before.
+#[test]
+fn another_target_under_a_short_name_asks_for_another_look() {
+    for named in NAMED {
+        let (link, id, file) = named;
+        if id == "SC-1" {
+            continue;
+        }
+        let mut fx = answered_by_name(link);
+        let (state, at) = (form(&fx, "wendy").state, page(&fx, None));
+        put_away(&mut fx, named);
+        match file {
+            Some(file) => add_file(&mut fx, id, file, "Another text\n"),
+            None => called(&mut fx, "Another", "joedocs", "The other"),
+        }
+        let error = refused(&mut fx, |fx| {
+            let by = person(fx, "wendy");
+            let request = SendAnswers {
+                page: at,
+                state: &state,
+                feedback: false,
+            };
+            fx.store.send_answers(&by, &request)
+        });
+        assert!(conflicts(&error, None), "{link}: {error:?}");
+        let now = shown(&form(&fx, "wendy"), "D-05");
+        assert_eq!(now.from, AnswerFrom::Previous, "{link}");
+        assert!(now.earlier.is_some(), "{link}");
+    }
+}
+
 /// JD-179 AMD02-D-02: a form says which file it is of: the same under every
 /// name of that file, and another one for a later file at its path.
 #[test]

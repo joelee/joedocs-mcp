@@ -676,7 +676,7 @@ impl Store {
         };
         let to_send = questions
             .iter()
-            .map(|question| question.to_send(Vec::new()))
+            .map(FormQuestion::to_send)
             .collect::<Vec<_>>();
         let form = AnswerForm {
             document_id: all.row.id.clone(),
@@ -792,7 +792,10 @@ impl Store {
                     Error::invalid("answers", format!("the page has no question {id}"))
                 })?;
             let mut asked = asked.clone();
+            let shown = form.questions.iter().find(|q| q.question.id == *id);
+            let shown = shown.filter(|q| q.question.text == asked.asked.text);
             let links = std::mem::take(&mut asked.asked.links);
+            let links = shown.map_or(links, |q| q.leads_to.clone());
             asked.asked.links = at.all.links_then(change.links.as_deref(), links, &roles)?;
             keep(&mut rows, change, change.at.min(form.now), asked)?;
         }
@@ -895,7 +898,7 @@ impl Store {
                 ));
             }
         }
-        let row = self.set_to_send(&at, &form, role, request.feedback)?;
+        let row = self.set_to_send(&form, role, request.feedback)?;
         if row.feedback && !form.says_something {
             let since = form.accepted.map_or_else(String::new, |number| {
                 format!(" since {}-{number} was accepted", form.document_id)
@@ -923,16 +926,11 @@ impl Store {
     /// The set that `form` makes, not stored yet.
     fn set_to_send(
         &self,
-        at: &Located<'_>,
         form: &AnswerForm,
         role: Role,
         feedback: bool,
     ) -> Result<AnswerSetRow, Error> {
-        let answers = form
-            .questions
-            .iter()
-            .map(|question| Ok(question.to_send(at.all.links_of(&question.question.text)?)))
-            .collect::<Result<_, Error>>()?;
+        let answers = form.questions.iter().map(FormQuestion::to_send).collect();
         Ok(AnswerSetRow {
             comment: 0,
             file: form.file.clone(),

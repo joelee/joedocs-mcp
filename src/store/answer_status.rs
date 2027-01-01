@@ -196,12 +196,15 @@ pub struct FormQuestion {
     /// The person's answer that an agent accepted, which stands until a
     /// question changes.
     pub accepted: Option<SentAnswer>,
-    /// What its links lead to now, in order, for an answer to say which ones
+    /// What its links lead to, in order, for an answer to say which ones
     /// its page showed ([`AnswerChange::links`]): empty for one that leads
     /// nowhere, or to what the person may not see.
     ///
     /// [`AnswerChange::links`]: super::AnswerChange::links
     pub links: Vec<String>,
+    /// The same for what the store keeps and sends. It also names what the
+    /// person may not see, so it is not for them.
+    pub(super) leads_to: Vec<String>,
 }
 
 impl FormQuestion {
@@ -224,6 +227,7 @@ impl FormQuestion {
             shown,
             accepted: said.filter(|said| said.accepted_in.is_some()).cloned(),
             links: Vec::new(),
+            leads_to: Vec::new(),
         }
     }
 
@@ -258,7 +262,7 @@ impl FormQuestion {
     }
 
     /// What a set sent now says to it.
-    pub(super) fn to_send(&self, links: Vec<String>) -> SentAnswer {
+    pub(super) fn to_send(&self) -> SentAnswer {
         if let Some(said) = &self.accepted {
             return said.clone();
         }
@@ -269,7 +273,7 @@ impl FormQuestion {
             asked: Asked {
                 text: self.question.text.clone(),
                 kind: self.question.kind.clone(),
-                links,
+                links: self.leads_to.clone(),
             },
             required: self.question.required,
             suggestion: self.question.suggestion.clone(),
@@ -522,16 +526,30 @@ impl<'a> DocumentAnswers<'a> {
         Ok(links.into_iter().map(|link| link.to).collect())
     }
 
-    /// What the links of `text` lead to now, as a person with `roles` may
-    /// know it ([`FormQuestion::links`]).
-    pub(super) fn links_shown(&self, text: &str, roles: &Roles) -> Result<Vec<String>, Error> {
-        let mut links = self.links_of(text)?;
-        for link in &mut links {
-            if !self.sees(roles, link)? {
-                link.clear();
+    /// What the links of a question lead to that the person answered as
+    /// `then`, without a change since. One that leads nowhere now still
+    /// leads to what it led to then: that went to the archive, where a
+    /// short name does not find it (JD-179 AMD03-D-04).
+    fn links_known(&self, question: &QuestionRow, then: &[String]) -> Result<Vec<String>, Error> {
+        let mut links = self.links_of(&question.text)?;
+        if links.len() == then.len() {
+            for (now, then) in links.iter_mut().zip(then) {
+                if now.is_empty() {
+                    now.clone_from(then);
+                }
             }
         }
         Ok(links)
+    }
+
+    /// `links` as a person with `roles` may know them
+    /// ([`FormQuestion::links`]).
+    fn links_shown(&self, links: &[String], roles: &Roles) -> Result<Vec<String>, Error> {
+        let show = |link: &String| {
+            let sees = self.sees(roles, link)?;
+            Ok(if sees { link.clone() } else { String::new() })
+        };
+        links.iter().map(show).collect()
     }
 
     /// Whether a person with `roles` may know of the document or file
@@ -913,11 +931,22 @@ impl<'a> DocumentAnswers<'a> {
                 let comment = new
                     .map(|row| row.comment.as_str())
                     .or_else(|| sent.and_then(|(said, _)| said.comment.as_deref()));
+                let then = given
+                    .as_ref()
+                    .map(|given| given.asked.links.clone())
+                    .unwrap_or_default();
+                let shown = self.shows(question, given, comment.unwrap_or_default())?;
+                let leads_to = if shown.from == AnswerFrom::Own {
+                    self.links_known(question, &then)?
+                } else {
+                    self.links_of(&question.text)?
+                };
                 Ok(FormQuestion {
                     question: question.clone(),
-                    shown: self.shows(question, given, comment.unwrap_or_default())?,
+                    shown,
                     accepted: None,
-                    links: self.links_shown(&question.text, roles)?,
+                    links: self.links_shown(&leads_to, roles)?,
+                    leads_to,
                 })
             })
             .collect()
